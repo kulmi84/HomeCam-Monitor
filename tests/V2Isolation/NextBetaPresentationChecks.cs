@@ -11,6 +11,77 @@ internal static partial class Check
     [DllImport("user32.dll", EntryPoint = "ShowWindow")]
     private static extern bool ShowVideoTestWindow(IntPtr window, int command);
 
+    private static void TestMotionForeground()
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        var settings = new Settings
+        {
+            AlwaysOnTop = false, MotionDetectionEnabled = true, MinimizeWhenInactive = true,
+            Cameras = [new CameraEntry { Name = "Motion", StreamUrl = "rtsp://127.0.0.1/test", Active = true, MotionEnabled = true }]
+        };
+        using var monitor = new MonitorForm(settings) { Bounds = new Rectangle(area.Left, area.Top, 320, 180) };
+        using var editor = new Form { StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(area.Right - 260, area.Top, 260, 180) };
+        ShowVideoTestWindow(monitor.Handle, 4);
+        editor.Show();
+        editor.Activate();
+        Application.DoEvents();
+        if (NativeMethods.GetForegroundWindow() != editor.Handle)
+            throw new Exception("Editor could not acquire focus.");
+        var motion = typeof(MonitorForm).GetMethod("HandleMotion", hidden)!;
+        var mouse = typeof(MonitorForm).GetMethod("OnMotionMouse", hidden)!;
+        var hook = typeof(MonitorForm).GetField("motionMouseHook", hidden)!;
+        var point = Marshal.AllocHGlobal(Marshal.SizeOf<Point>());
+        try
+        {
+            Marshal.StructureToPtr(editor.PointToScreen(new Point(20, 20)), point, false);
+            motion.Invoke(monitor, ["Motion", false]);
+            mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+            Application.DoEvents();
+            if (!monitor.TopMost || (IntPtr)hook.GetValue(monitor)! != IntPtr.Zero)
+                throw new Exception("Click-to-dismiss must be disabled by default.");
+
+            settings.DismissMotionForegroundOnOutsideClick = true;
+            for (var repeat = 0; repeat < 2; repeat++)
+            {
+                motion.Invoke(monitor, ["Motion", false]);
+                if (!monitor.TopMost || (IntPtr)hook.GetValue(monitor)! == IntPtr.Zero ||
+                    NativeMethods.GetForegroundWindow() != editor.Handle)
+                    throw new Exception("Motion failed to raise the monitor without activating it.");
+                mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+                Application.DoEvents();
+                if (monitor.TopMost || monitor.WindowState == FormWindowState.Minimized ||
+                    (IntPtr)hook.GetValue(monitor)! != IntPtr.Zero || NativeMethods.GetForegroundWindow() != editor.Handle)
+                    throw new Exception("Clicking the focused editor failed to send the monitor behind it.");
+            }
+
+            settings.AlwaysOnTop = true;
+            monitor.TopMost = true;
+            motion.Invoke(monitor, ["Motion", false]);
+            mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+            Application.DoEvents();
+            if (!monitor.TopMost || (IntPtr)hook.GetValue(monitor)! != IntPtr.Zero)
+                throw new Exception("Always-on-top should keep the monitor above the editor.");
+
+            settings.AlwaysOnTop = false;
+            settings.BringToForegroundOnMotion = false;
+            monitor.TopMost = false;
+            motion.Invoke(monitor, ["Motion", false]);
+            if (monitor.TopMost || (IntPtr)hook.GetValue(monitor)! != IntPtr.Zero)
+                throw new Exception("Motion brought the monitor forward with the option disabled.");
+            using var dialog = new SettingsForm(settings, SettingsLocation.DefaultFolder);
+            var foregroundOption = (CheckBox)dialog.Controls.Find("BringToForegroundOnMotion", true).Single();
+            if (!foregroundOption.Enabled || foregroundOption.Checked)
+                throw new Exception("The settings dialog did not show the saved foreground option.");
+        }
+        finally { Marshal.FreeHGlobal(point); }
+        using var about = new AboutDialog();
+        var version = about.Controls.Find("AboutVersion", true).Single().Text;
+        Console.WriteLine(version);
+        Console.WriteLine("PASS: focus retained, click dismisses motion, new motion raises window, both foreground settings work.");
+    }
+
     private static void TestRestoreLayout()
     {
         var initial = SettingsStore.CreateForNewInstallation();

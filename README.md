@@ -12,7 +12,13 @@ HomeCam Monitor V2 ist ein kostenloser IP-Kamera-Viewer und RTSP-Player für Win
 
 **English:** Free Windows IP camera viewer and RTSP camera monitor with a four-camera view, snapshots, video recording, pre-recording and optional Home Assistant motion/person sensor integration. Home Assistant is not required to view camera streams.
 
-## Aktuell: Version 2.1.0.0
+## Microsoft Store – Build 1512
+
+Am 15.12.2026 wurde Paket **2.1.4.0** mit der App-Version **2.1.1.0** zur Zertifizierung eingereicht. Kamerastreams und Aufnahmen erscheinen nicht mehr in der Windows-Mediensteuerung. Damit entfällt auch die Anzeige von Streamtiteln wie `go2rtc` auf dem Sperrbildschirm.
+
+In den Einstellungen lässt sich festlegen, ob der Bildschirm bei laufender Wiedergabe automatisch ausgehen darf und ob das Fenster bei Bewegung in den Vordergrund kommt. Auf Wunsch beendet ein Klick außerhalb des Fensters die Vordergrundanzeige.
+
+## GitHub-Download – Version 2.1.0.0
 
 **HomeCam Monitor V2 – 2.1** ergänzt Bild im Bild bei Bewegung im Vollbild: frei verschiebbar, in der Größe anpassbar und mit abgerundeten Ecken. Der Mauszeiger in der Vorschau pausiert das Ausblenden. Über das Rechtsklickmenü lässt sich die Größe auch ohne laufendes Bewegungsereignis einstellen.
 

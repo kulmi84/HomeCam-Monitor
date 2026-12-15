@@ -94,10 +94,15 @@ internal sealed class Settings
     public bool MotionDetectionEnabled { get; set; } = true;
 #endif
     public DateTime? MotionActionsPausedUntilUtc { get; set; }
+    public bool BringToForegroundOnMotion { get; set; } = true;
+    public bool DismissMotionForegroundOnOutsideClick { get; set; }
     public int MotionForegroundSeconds { get; set; } = 10;
     public int MotionIndicatorSeconds { get; set; } = 2;
     public bool HighlightMotionInGrid { get; set; }
     public bool MotionPictureInPictureEnabled { get; set; } = true;
+#if V2_BETA
+    public bool AllowDisplayIdle { get; set; } = true;
+#endif
     public double MotionPreviewX { get; set; } = -1;
     public double MotionPreviewY { get; set; } = -1;
     public double MotionPreviewWidth { get; set; } = .31;
@@ -463,6 +468,8 @@ internal sealed partial class MonitorForm : Form
 #if BETA
     private CancellationTokenSource motionCancellation = new();
     private readonly System.Windows.Forms.Timer motionRestoreTimer = new();
+    private NativeMethods.MouseHook? motionMouseCallback;
+    private IntPtr motionMouseHook;
     private readonly System.Windows.Forms.Timer motionIndicatorTimer = new();
     private readonly System.Windows.Forms.Timer motionPauseTimer = new();
     private TcpListener? motionListener;
@@ -714,7 +721,7 @@ internal sealed partial class MonitorForm : Form
         windowDiagnostics?.Mark("closing");
         windowDiagnostics?.Dispose(); windowDiagnostics = null;
         videoDecorationTimer.Stop(); videoDecorationTimer.Dispose();
-        manualRestoreTimer.Dispose(); motionRestoreTimer.Stop(); motionIndicatorTimer.Stop(); motionPauseTimer.Stop(); cameraLayoutTimer.Stop(); StopMotionIntegration(); cameraContextMenu?.Dispose(); motionIndicator?.Close();
+        manualRestoreTimer.Dispose(); StopMotionForeground(); motionIndicatorTimer.Stop(); motionPauseTimer.Stop(); cameraLayoutTimer.Stop(); StopMotionIntegration(); cameraContextMenu?.Dispose(); motionIndicator?.Close();
 #endif
 #if V2_BETA
         reolink?.Dispose(); reolink = null;
@@ -797,7 +804,7 @@ internal sealed partial class MonitorForm : Form
         video.Show();
         offlinePlaceholder.BringToFront();
 #endif
-        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "mpv.exe")) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+        var start = CreateVideoPlayerStartInfo();
         foreach (var argument in new[]
         {
             $"--wid={video.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio", "--no-osc",
@@ -870,6 +877,19 @@ internal sealed partial class MonitorForm : Form
         try { current.Exited -= PlayerExited; if (!current.HasExited) { current.Kill(true); current.WaitForExit(2000); } current.Dispose(); } catch { }
     }
 
+    private ProcessStartInfo CreateVideoPlayerStartInfo()
+    {
+        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "mpv.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
+        };
+#if V2_BETA
+        start.ArgumentList.Add("--media-controls=no");
+        start.ArgumentList.Add(settings.AllowDisplayIdle ? "--stop-screensaver=no" : "--stop-screensaver=yes");
+#endif
+        return start;
+    }
+
     private void RestartPlayer()
     {
         if (closing) return;
@@ -927,10 +947,7 @@ internal sealed partial class MonitorForm : Form
     {
         target.Hide();
         target.CreateControl();
-        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "mpv.exe"))
-        {
-            UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
-        };
+        var start = CreateVideoPlayerStartInfo();
         var arguments = new List<string>
         {
             $"--wid={target.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio", "--no-osc",
@@ -1243,7 +1260,7 @@ internal sealed partial class MonitorForm : Form
             };
             foreach (var argument in new[]
             {
-                "--no-terminal", "--really-quiet", "--no-audio", "--vo=null", "--cache=no",
+                "--media-controls=no", "--no-terminal", "--really-quiet", "--no-audio", "--vo=null", "--cache=no",
                 "--demuxer-lavf-o=rtsp_transport=tcp", $"--stream-record={recordingPath}",
                 $"--input-ipc-server=\\\\.\\pipe\\{recordingPipeName}", camera.StreamUrl
             }) start.ArgumentList.Add(argument);
@@ -1539,6 +1556,13 @@ internal sealed partial class MonitorForm : Form
         ConfigureLocalMotion();
 #endif
         UpdatePreRollBuffers();
+#if V2_BETA
+        if (previousSettings.AllowDisplayIdle != settings.AllowDisplayIdle)
+        {
+            HideMotionPreview();
+            streamsChanged = true;
+        }
+#endif
         if (streamsChanged) RestartPlayer();
         else if (!gridMode && !HasUsableCamera()) StartPlayer();
         ScheduleMotionPauseExpiry();
@@ -1908,12 +1932,7 @@ internal sealed partial class MonitorForm : Form
             slot.Placeholder.BringToFront();
 #endif
             var gridPipeName = $"HomeCamMonitor-Grid-{Environment.ProcessId}-{Guid.NewGuid():N}";
-            var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "mpv.exe"))
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
+            var start = CreateVideoPlayerStartInfo();
             foreach (var argument in new[]
             {
                 $"--wid={slot.ActiveSurface.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio", "--no-osc",
@@ -2169,7 +2188,8 @@ internal sealed partial class MonitorForm : Form
 
         var duration = new ToolStripMenuItem(UiText.F("Vordergrunddauer: {0} Sekunden", settings.MotionForegroundSeconds))
         {
-            Enabled = settings.MotionDetectionEnabled && !settings.AlwaysOnTop,
+            Enabled = settings.MotionDetectionEnabled &&
+                ((settings.BringToForegroundOnMotion && !settings.AlwaysOnTop) || settings.MotionPictureInPictureEnabled),
             DropDown = new HomeCamRoundedDropDownMenu()
         };
         var values = new[] { 3, 5, 10, 15, 30, 60 };
@@ -2196,7 +2216,7 @@ internal sealed partial class MonitorForm : Form
         HideMotionPreview();
         if (manualRestoreTimer.Enabled) ArmManualRestoreTimer();
         if (!motionRestoreTimer.Enabled) return;
-        motionRestoreTimer.Stop();
+        StopMotionForeground();
         cameraBeforeMotion = null;
         TopMost = settings.AlwaysOnTop;
         PositionOverlays();
@@ -2205,7 +2225,7 @@ internal sealed partial class MonitorForm : Form
     private void SetAlwaysOnTop(bool enabled)
     {
         settings.AlwaysOnTop = enabled;
-        motionRestoreTimer.Stop();
+        StopMotionForeground();
         cameraBeforeMotion = null;
         sentToBackground = false;
         TopMost = enabled;
@@ -2219,7 +2239,7 @@ internal sealed partial class MonitorForm : Form
         settings.MotionDetectionEnabled = enabled;
         settings.MotionActionsPausedUntilUtc = null;
         motionPauseTimer.Stop();
-        motionRestoreTimer.Stop();
+        StopMotionForeground();
         cameraBeforeMotion = null;
         SettingsStore.Save(settings);
         RestartMotionIntegration();
@@ -2265,7 +2285,7 @@ internal sealed partial class MonitorForm : Form
     {
         sentToBackground = true;
         sentToBackgroundAt = DateTime.UtcNow;
-        motionRestoreTimer.Stop();
+        StopMotionForeground();
         toolbar?.Hide(); dragSurface?.Hide();
         HideMotionIndicator();
         foreach (var resizeGrip in resizeGrips) resizeGrip.Hide();
@@ -2769,16 +2789,13 @@ internal sealed partial class MonitorForm : Form
             if (previewIndex >= 0) ShowMotionPreview(previewIndex);
             return;
         }
-        if (settings.AlwaysOnTop) return;
+        if (settings.AlwaysOnTop || !settings.BringToForegroundOnMotion) return;
         var cameraIndex = settings.Cameras.FindIndex(camera => string.Equals(camera.Name, cameraName, StringComparison.OrdinalIgnoreCase));
         if (cameraIndex < 0) { toolbar?.Flash(UiText.F("{0} fehlt", cameraName)); return; }
         if (gridMode)
         {
             cameraBeforeMotion = null;
-            motionRestoreTimer.Stop();
-            motionRestoreTimer.Interval = Math.Clamp(settings.MotionForegroundSeconds, 3, 300) * 1000;
             ForceToForeground();
-            motionRestoreTimer.Start();
             return;
         }
         if (settings.RestorePreviousCameraAfterMotion && cameraBeforeMotion is null && settings.SelectedCamera != cameraIndex)
@@ -2788,10 +2805,7 @@ internal sealed partial class MonitorForm : Form
         {
             settings.SelectedCamera = cameraIndex; SettingsStore.Save(settings); UpdateToolbar(); RestartPlayer();
         }
-        motionRestoreTimer.Stop();
-        motionRestoreTimer.Interval = Math.Clamp(settings.MotionForegroundSeconds, 3, 300) * 1000;
         ForceToForeground();
-        if (!settings.AlwaysOnTop) motionRestoreTimer.Start();
     }
 
     private void HandlePersonDetected(string cameraName)
@@ -2992,25 +3006,64 @@ internal sealed partial class MonitorForm : Form
     private void ForceToForeground()
     {
         sentToBackground = false;
+        manualRestoreTimer.Stop();
+        motionRestoreTimer.Stop();
+        motionRestoreTimer.Interval = Math.Clamp(settings.MotionForegroundSeconds, 3, 300) * 1000;
+        motionRestoreTimer.Start();
         NativeMethods.ShowWindowAsync(Handle, NativeMethods.SwShowNoActivate);
         TopMost = true;
         NativeMethods.SetWindowPos(Handle, NativeMethods.HwndTopMost, 0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow);
         PositionOverlays();
+        if (settings.DismissMotionForegroundOnOutsideClick && motionMouseHook == IntPtr.Zero)
+        {
+            motionMouseCallback ??= OnMotionMouse;
+            motionMouseHook = NativeMethods.SetWindowsHookEx(14, motionMouseCallback, NativeMethods.GetModuleHandle(null), 0);
+        }
+    }
+
+    private IntPtr OnMotionMouse(int code, IntPtr message, IntPtr data)
+    {
+        // A click can return the user to an editor that already has keyboard focus.
+        if (code >= 0 && message.ToInt32() is 0x0201 or 0x0204 or 0x0207 or 0x020B &&
+            motionRestoreTimer.Enabled && IsHandleCreated)
+        {
+            var clicked = NativeMethods.WindowFromPoint(Marshal.PtrToStructure<Point>(data));
+            if (clicked != IntPtr.Zero && NativeMethods.GetAncestor(clicked, 3) != Handle)
+            {
+                var hook = motionMouseHook;
+                BeginInvoke(() =>
+                {
+                    if (motionRestoreTimer.Enabled && motionMouseHook == hook && activeSettingsDialog is null &&
+                        settings.DismissMotionForegroundOnOutsideClick && !settings.AlwaysOnTop)
+                        FinishMotionForeground(minimize: false);
+                });
+            }
+        }
+        return NativeMethods.CallNextHookEx(IntPtr.Zero, code, message, data);
+    }
+
+    private void StopMotionForeground()
+    {
+        motionRestoreTimer.Stop();
+        if (motionMouseHook == IntPtr.Zero) return;
+        NativeMethods.UnhookWindowsHookEx(motionMouseHook);
+        motionMouseHook = IntPtr.Zero;
     }
 
     private void RestoreAfterMotion()
     {
-        motionRestoreTimer.Stop();
         if (activeSettingsDialog is { IsDisposed: false, Visible: true } || Bounds.Contains(Cursor.Position))
-        {
-            motionRestoreTimer.Interval = Math.Clamp(settings.MotionForegroundSeconds, 3, 300) * 1000;
-            motionRestoreTimer.Start();
             return;
-        }
-        RestoreCameraAfterMotion();
-        if (settings.MinimizeWhenInactive) MinimizeAfterMotion();
+        FinishMotionForeground(settings.MinimizeWhenInactive);
+    }
+
+    private void FinishMotionForeground(bool minimize)
+    {
+        StopMotionForeground();
+        if (minimize) MinimizeAfterMotion();
         else SendToBackground();
+        RestoreCameraAfterMotion();
     }
 
     private void RestoreCameraAfterMotion()
@@ -4054,6 +4107,13 @@ internal static class NativeMethods
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 #if BETA
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    public delegate IntPtr MouseHook(int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll")] public static extern IntPtr SetWindowsHookEx(int type, MouseHook callback, IntPtr module, uint threadId);
+    [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")] public static extern IntPtr GetFocus();
     [StructLayout(LayoutKind.Sequential)] private struct LastInputInfo { public uint Size; public uint Time; }
     [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInputInfo info);
@@ -4274,6 +4334,9 @@ internal sealed class SettingsForm : Form
     private readonly DataGridView cameras = new SettingsCameraGrid() { Dock = DockStyle.Fill, AllowUserToAddRows = true, AllowUserToDeleteRows = true, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect };
     private readonly CheckBox top = new() { Text = UiText.T("Immer im Vordergrund"), AutoSize = true };
     private readonly CheckBox autostart = new() { Text = UiText.T("Mit Windows starten"), AutoSize = true };
+#if V2_BETA
+    private readonly CheckBox allowDisplayIdle = new() { Name = "AllowDisplayIdle", Text = UiText.T("Bildschirmabschaltung und Sperre zulassen"), AutoSize = true };
+#endif
 #if BETA
     private readonly ComboBox startBehavior = new DarkComboBox() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
     private readonly ComboBox startCamera = new DarkComboBox() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
@@ -4286,6 +4349,10 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox minimizeAfterManualRestore = new() { Text = UiText.T("Nach manuellem Öffnen automatisch minimieren"), AutoSize = true };
     private readonly NumericUpDown manualRestoreSeconds = new() { Minimum = 3, Maximum = 300, Value = 10, Width = 60 };
     private readonly CheckBox minimizeWhenInactive = new() { Text = UiText.T("Bei Inaktivität minimieren"), AutoSize = true };
+    private readonly CheckBox bringToForegroundOnMotion = new() { Name = "BringToForegroundOnMotion",
+        Text = UiText.T("Bei Bewegung in den Vordergrund"), AutoSize = true };
+    private readonly CheckBox dismissMotionForegroundOnOutsideClick = new() { Name = "DismissMotionForegroundOnOutsideClick",
+        Text = UiText.T("Bei Klick in ein anderes Fenster in den Hintergrund"), AutoSize = true };
     private readonly CheckBox restorePreviousCamera = new() { Text = UiText.T("Vorherige Kamera wiederherstellen"), AutoSize = true };
     private readonly NumericUpDown motionSeconds = new() { Minimum = 3, Maximum = 300, Value = 10, Width = 60 };
     private readonly NumericUpDown indicatorSeconds = new() { Minimum = 1, Maximum = 10, Value = 2, Width = 60 };
@@ -4435,6 +4502,9 @@ internal sealed class SettingsForm : Form
         foreach (var camera in current.Cameras) cameras.Rows.Add(camera.Name, camera.StreamUrl);
 #endif
         top.Checked = current.AlwaysOnTop; autostart.Checked = current.StartWithWindows;
+#if V2_BETA
+        allowDisplayIdle.Checked = current.AllowDisplayIdle;
+#endif
 #if BETA
         startBehavior.Items.AddRange([UiText.T("Wie zuletzt"), UiText.T("Minimiert starten"), UiText.T("Mit Kamera starten"), UiText.T("Raster starten")]);
         startBehavior.SelectedIndex = current.StartBehavior switch { "Minimized" => 1, "Camera" => 2, "Grid" => 3, _ => 0 };
@@ -4453,6 +4523,8 @@ internal sealed class SettingsForm : Form
         motionDetection.Checked = current.MotionDetectionEnabled;
 #endif
         minimizeWhenInactive.Checked = current.MinimizeWhenInactive;
+        bringToForegroundOnMotion.Checked = current.BringToForegroundOnMotion;
+        dismissMotionForegroundOnOutsideClick.Checked = current.DismissMotionForegroundOnOutsideClick;
         minimizeAfterManualRestore.Checked = current.MinimizeAfterManualRestore;
         manualRestoreKeepForeground.Checked = current.ManualRestoreKeepForeground;
         manualRestoreSeconds.Value = Math.Clamp(current.ManualRestoreSeconds, 3, 300);
@@ -4532,8 +4604,10 @@ internal sealed class SettingsForm : Form
         LoadSelectedCameraMotion();
         void UpdateMotionOptions()
         {
-            var enabled = motionDetection.Checked && !top.Checked;
-            motionSeconds.Enabled = enabled;
+            bringToForegroundOnMotion.Enabled = !top.Checked;
+            dismissMotionForegroundOnOutsideClick.Enabled = !top.Checked && bringToForegroundOnMotion.Checked;
+            var enabled = motionDetection.Checked && !top.Checked && bringToForegroundOnMotion.Checked;
+            motionSeconds.Enabled = enabled || (motionDetection.Checked && motionPictureInPicture.Checked);
             minimizeWhenInactive.Enabled = enabled;
             restorePreviousCamera.Enabled = enabled;
             directHomeAssistant.Enabled = motionDetection.Checked;
@@ -4553,6 +4627,8 @@ internal sealed class SettingsForm : Form
         UpdateMotionOptions();
         top.CheckedChanged += (_, _) => UpdateMotionOptions();
         motionDetection.CheckedChanged += (_, _) => UpdateMotionOptions();
+        bringToForegroundOnMotion.CheckedChanged += (_, _) => UpdateMotionOptions();
+        motionPictureInPicture.CheckedChanged += (_, _) => UpdateMotionOptions();
         directHomeAssistant.CheckedChanged += (_, _) => UpdateMotionOptions();
 #endif
 #if BETA
@@ -4625,6 +4701,11 @@ internal sealed class SettingsForm : Form
         generalFields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         generalFields.Controls.Add(options, 0, 0);
         generalFields.Controls.Add(startupOptions, 0, 1);
+#if V2_BETA
+        generalFields.RowCount++;
+        generalFields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        generalFields.Controls.Add(allowDisplayIdle, 0, 2);
+#endif
         generalGroup.Controls.Add(generalFields);
         table.Controls.Add(generalGroup, 0, 2);
 
@@ -4655,6 +4736,8 @@ internal sealed class SettingsForm : Form
         activityStartOptions.Controls.Add(motionDetection);
 #endif
         activityStartOptions.Controls.Add(minimizedStart);
+        activityStartOptions.Controls.Add(bringToForegroundOnMotion);
+        activityStartOptions.Controls.Add(dismissMotionForegroundOnOutsideClick);
         activityOptions.Controls.Add(activityStartOptions, 0, 0);
 
         var motionOptions = Batch(new SettingsFlowPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Margin = new Padding(0) });
@@ -5044,7 +5127,7 @@ internal sealed class SettingsForm : Form
         footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var versionAndAbout = Batch(new SettingsFlowPanel { AutoSize = true, WrapContents = false,
             Anchor = AnchorStyles.Left, Margin = Padding.Empty });
-        versionAndAbout.Controls.Add(new Label { Text = $"Version {Application.ProductVersion.Split('+')[0]}", AutoSize = true,
+        versionAndAbout.Controls.Add(new Label { Text = AboutDialog.VersionText, AutoSize = true,
             ForeColor = SystemColors.GrayText, Margin = new Padding(3, 7, 14, 0) });
         var about = new Button { Name = "AboutButton", Text = UiText.T("Über …"), AutoSize = true, DialogResult = DialogResult.None };
         about.Click += (_, _) => { using var dialog = new AboutDialog(); dialog.ShowDialog(this); };
@@ -5191,6 +5274,7 @@ internal sealed class SettingsForm : Form
             {
 #if V2_BETA
                 ReolinkHelperPath = reolinkEditor.HelperPath,
+                AllowDisplayIdle = allowDisplayIdle.Checked,
 #endif
                 Cameras = entries, SelectedCamera = Math.Max(0, entries.FindIndex(c => current.SelectedCamera >= 0 && current.SelectedCamera < current.Cameras.Count && c.Name.Equals(current.Cameras[current.SelectedCamera].Name, StringComparison.OrdinalIgnoreCase))),
                 AlwaysOnTop = top.Checked, StartWithWindows = autostart.Checked,
@@ -5211,6 +5295,8 @@ internal sealed class SettingsForm : Form
                 MotionDetectionEnabled = motionDetection.Checked,
 #endif
                 MotionActionsPausedUntilUtc = current.MotionActionsPausedUntilUtc,
+                BringToForegroundOnMotion = bringToForegroundOnMotion.Checked,
+                DismissMotionForegroundOnOutsideClick = dismissMotionForegroundOnOutsideClick.Checked,
                 MotionForegroundSeconds = (int)motionSeconds.Value,
                 MotionIndicatorSeconds = (int)indicatorSeconds.Value,
                 HighlightMotionInGrid = highlightMotionInGrid.Checked,

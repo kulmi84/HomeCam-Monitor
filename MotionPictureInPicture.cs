@@ -72,8 +72,7 @@ internal sealed partial class MonitorForm
         motionPreviewVideo!.Show();
         var pipe = $"HomeCamMonitor-PiP-{Environment.ProcessId}-{Guid.NewGuid():N}";
         motionPreviewPipeName = pipe;
-        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "mpv.exe"))
-        { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+        var start = CreateVideoPlayerStartInfo();
         foreach (var argument in new[]
         {
             $"--wid={motionPreviewVideo.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio",

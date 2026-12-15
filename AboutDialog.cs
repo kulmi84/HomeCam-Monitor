@@ -1,6 +1,7 @@
 #if BETA
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
 
 namespace HomeCamMonitor;
 
@@ -10,6 +11,16 @@ internal sealed class AboutDialog : Form
     internal const string IssuesUrl = ProjectUrl + "/issues/new";
     internal const string GuideUrl = ProjectUrl + "#readme";
     internal const string NoticesUrl = ProjectUrl + "/blob/main/THIRD-PARTY-NOTICES-V2.md";
+
+    internal static string VersionText
+    {
+        get
+        {
+            var build = typeof(AboutDialog).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .Single(attribute => attribute.Key == "HomeCamBuild").Value;
+            return UiText.F("Version {0} · Build {1}", Application.ProductVersion.Split('+')[0], build);
+        }
+    }
 
     internal AboutDialog()
     {
@@ -25,9 +36,8 @@ internal sealed class AboutDialog : Form
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.Controls.Add(new Label { Text = ApplicationBranding.ProductName, AutoSize = true,
             Font = new Font("Segoe UI", 15, FontStyle.Bold), Margin = new Padding(0, 0, 0, 8) }, 0, 0);
-        var fileVersion = FileVersionInfo.GetVersionInfo(Application.ExecutablePath).FileVersion ?? "";
         layout.Controls.Add(new Label { Name = "AboutVersion", AutoSize = true,
-            Text = UiText.F("Version {0} · Build {1}", Application.ProductVersion.Split('+')[0], fileVersion),
+            Text = VersionText,
             Margin = new Padding(0, 0, 0, 6) }, 0, 1);
         layout.Controls.Add(new Label { Name = "AboutAuthor", AutoSize = true,
             Text = UiText.F("Entwickelt von {0}", "Marcin Kulmaczewski"),

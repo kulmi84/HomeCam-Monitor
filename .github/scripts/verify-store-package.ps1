@@ -1,11 +1,13 @@
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Inventory,
-    [string]$PackageVersion = ''
+    [string]$PackageVersion = '',
+    [string]$ApplicationVersion = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 if (-not $PackageVersion) { $PackageVersion = & (Join-Path $PSScriptRoot 'get-v2-version.ps1') }
+if (-not $ApplicationVersion) { $ApplicationVersion = $PackageVersion }
 $identity = Import-PowerShellDataFile (Join-Path $root 'packaging/store/identity.psd1')
 $expected = Get-Content -LiteralPath $Inventory -Raw | ConvertFrom-Json
 $expectedHashes = @{}
@@ -89,8 +91,8 @@ try {
             $outputStream = [IO.File]::Create($target)
             try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose(); $inputStream.Dispose() }
             $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($target)
-            if ($info.ProductVersion -ne $PackageVersion -or $info.FileVersion -ne $PackageVersion) {
-                throw "Packaged application version differs from Store version: $name"
+            if ($info.ProductVersion -ne $ApplicationVersion -or $info.FileVersion -ne $ApplicationVersion) {
+                throw "Packaged application does not match expected application version ${ApplicationVersion}: $name"
             }
         }
     }

@@ -22,6 +22,23 @@ internal static partial class Check
             Console.WriteLine(frameMode == "frame" ? "frame=1" : "frame=0"); return;
         }
         Application.EnableVisualStyles();
+        if (args.Contains("--camera-media-controls"))
+        {
+            var playerSettings = new Settings();
+            using var monitor = new MonitorForm(playerSettings);
+            var factory = typeof(MonitorForm).GetMethod("CreateVideoPlayerStartInfo",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            foreach (var idle in new[] { true, false })
+            {
+                playerSettings.AllowDisplayIdle = idle;
+                var start = (System.Diagnostics.ProcessStartInfo)factory.Invoke(monitor, null)!;
+                if (!start.ArgumentList.Contains("--media-controls=no") ||
+                    !start.ArgumentList.Contains(idle ? "--stop-screensaver=no" : "--stop-screensaver=yes"))
+                    throw new InvalidOperationException("Unexpected camera player options");
+            }
+            Console.WriteLine("Camera media controls disabled in both display modes.");
+            return;
+        }
         if (args.Length == 3 && args[0] == "--pip-player") { TestMotionPreviewPlayer(args[1],args[2]); return; }
         if (args.Length == 2 && args[0] == "--pip-editor-screenshot") { CaptureMotionPreviewEditor(args[1]); return; }
         if (args.Length == 2 && args[0] == "--about-screenshot") { CaptureAboutScreenshot(args[1]); return; }
@@ -29,6 +46,7 @@ internal static partial class Check
         if (args.Length == 3 && args[0] == "--initial-player") { TestInitialPlayer(args[1], args[2]); return; }
         if (args.Length == 4 && args[0] == "--restore-player") { TestRestorePlayer(args[1], args[2], args[3]); return; }
         if (args.Contains("--restore-layout")) { TestRestoreLayout(); return; }
+        if (args.Contains("--motion-foreground")) { TestMotionForeground(); return; }
         if (args.Contains("--next-beta-presentation")) { TestNextBetaPresentation(); return; }
         if (args.Contains("--window-icon-theme")) { TestWindowIconTheme(); return; }
         if (args.Contains("--helper-paths")) { TestReolinkHelperPaths(); return; }

@@ -28,7 +28,11 @@ internal static class SettingsReset
                 nameof(Settings.SettingsWindowWidth), nameof(Settings.SettingsWindowHeight)],
             SettingsResetScope.Display => [nameof(Settings.AlwaysOnTop), nameof(Settings.StartWithWindows), nameof(Settings.StartBehavior),
                 nameof(Settings.StartCameraIndex), nameof(Settings.ToolbarSizePercent), nameof(Settings.AutoScaleToolbar),
+#if V2_BETA
+                nameof(Settings.AllowDisplayIdle),
+#endif
                 nameof(Settings.ShowGridCameraNames), nameof(Settings.ShowEmptyCameraLogo), nameof(Settings.ShowEmptyFourthFieldBorder),
+                nameof(Settings.BringToForegroundOnMotion), nameof(Settings.DismissMotionForegroundOnOutsideClick),
                 nameof(Settings.MotionForegroundSeconds), nameof(Settings.MotionIndicatorSeconds), nameof(Settings.HighlightMotionInGrid),
                 nameof(Settings.MinimizeAfterManualRestore), nameof(Settings.ManualRestoreSeconds), nameof(Settings.ManualRestoreKeepForeground), nameof(Settings.MotionPictureInPictureEnabled), nameof(Settings.MotionPreviewX), nameof(Settings.MotionPreviewY), nameof(Settings.MotionPreviewWidth), nameof(Settings.MotionPreviewHeight), nameof(Settings.MinimizeWhenInactive), nameof(Settings.RestorePreviousCameraAfterMotion)],
             SettingsResetScope.Cameras => [nameof(Settings.Cameras), nameof(Settings.SelectedCamera), nameof(Settings.StartCameraIndex),

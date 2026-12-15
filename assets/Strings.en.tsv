@@ -57,6 +57,7 @@ Bewegungserkennung der Reolink-Kamera	Reolink camera motion detection
 Bild empfangen – RTSP-Verbindung funktioniert.	Image received – the RTSP connection works.
 Bild wird geprüft …	Checking image …
 Bildqualität:	Image quality:
+Bildschirmabschaltung und Sperre zulassen	Allow display timeout and screen lock
 Bildquelle:	Image source:
 Bis zu 16 TCP-Ports mit Komma trennen, z. B. 554,8554,10554.	Enter up to 16 comma-separated TCP ports, e.g. 554,8554,10554.
 Bitte den Reolink-Verbindungsdienst (neolink.exe) auswählen.	Select the Reolink connection helper (neolink.exe).
@@ -374,6 +375,8 @@ Videos bei Bewegung:	Motion videos:
 Videostream bestätigt	Video stream confirmed
 Videotest konnte nicht gestartet werden.	The video test could not be started.
 Vordergrunddauer:	Foreground duration:
+Bei Bewegung in den Vordergrund	Bring to foreground on motion
+Bei Klick in ein anderes Fenster in den Hintergrund	Send to background when another window is clicked
 Vorgang abbrechen	Cancel operation
 Vorgang abgebrochen; bisherige Funde bleiben erhalten.	Operation cancelled; existing results are kept.
 Vorhandene / eigene RTSP-/HTTP-Adresse	Existing / custom RTSP/HTTP address
