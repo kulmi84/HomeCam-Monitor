@@ -42,10 +42,13 @@ internal static partial class Check
             if (!monitor.TopMost || (IntPtr)hook.GetValue(monitor)! != IntPtr.Zero)
                 throw new Exception("Click-to-dismiss must be disabled by default.");
 
+            var timer = (System.Windows.Forms.Timer)typeof(MonitorForm).GetField("motionRestoreTimer", hidden)!.GetValue(monitor)!;
+            settings.MotionForegroundSeconds = 10;
             settings.DismissMotionForegroundOnOutsideClick = true;
             for (var repeat = 0; repeat < 2; repeat++)
             {
                 motion.Invoke(monitor, ["Motion", false]);
+                if (repeat == 1) Pump(4000);
                 if (!monitor.TopMost || (IntPtr)hook.GetValue(monitor)! == IntPtr.Zero ||
                     NativeMethods.GetForegroundWindow() != editor.Handle)
                     throw new Exception("Motion failed to raise the monitor without activating it.");
@@ -54,7 +57,19 @@ internal static partial class Check
                 if (monitor.TopMost || monitor.WindowState == FormWindowState.Minimized ||
                     (IntPtr)hook.GetValue(monitor)! != IntPtr.Zero || NativeMethods.GetForegroundWindow() != editor.Handle)
                     throw new Exception("Clicking the focused editor failed to send the monitor behind it.");
+                if (!timer.Enabled) throw new Exception("Outside click cancelled pending minimization.");
             }
+
+            Pump(6500);
+            if (monitor.WindowState != FormWindowState.Minimized || timer.Enabled)
+                throw new Exception("Window did not minimize at the original deadline.");
+            settings.MinimizeWhenInactive = false;
+            motion.Invoke(monitor, ["Motion", false]);
+            Application.DoEvents();
+            mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+            Application.DoEvents();
+            if (timer.Enabled || monitor.TopMost || monitor.WindowState == FormWindowState.Minimized)
+                throw new Exception("Background-only mode should stay visible without a timer.");
 
             settings.AlwaysOnTop = true;
             monitor.TopMost = true;

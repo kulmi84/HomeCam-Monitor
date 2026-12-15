@@ -2313,11 +2313,10 @@ internal sealed partial class MonitorForm : Form
         motionPauseTimer.Start();
     }
 
-    internal void SendToBackground()
+    private void SendToBackground()
     {
         sentToBackground = true;
         sentToBackgroundAt = DateTime.UtcNow;
-        StopMotionForeground();
         toolbar?.Hide(); dragSurface?.Hide();
         HideMotionIndicator();
         foreach (var resizeGrip in resizeGrips) resizeGrip.Hide();
@@ -2377,6 +2376,7 @@ internal sealed partial class MonitorForm : Form
                 NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
             return;
         }
+        StopMotionForeground();
         sentToBackground = false; TopMost = settings.AlwaysOnTop || ManualForegroundActive;
         lastCursorMovement = DateTime.UtcNow; PositionOverlays();
     }
@@ -3068,7 +3068,17 @@ internal sealed partial class MonitorForm : Form
                 {
                     if (motionRestoreTimer.Enabled && motionMouseHook == hook && activeSettingsDialog is null &&
                         settings.DismissMotionForegroundOnOutsideClick && !settings.AlwaysOnTop)
-                        FinishMotionForeground(minimize: false);
+                    {
+                        // Only release the mouse hook when minimization is still pending.
+                        // Leave the original deadline intact, even after a late click.
+                        if (settings.MinimizeWhenInactive)
+                        {
+                            ReleaseMotionMouseHook();
+                            SendToBackground();
+                            RestoreCameraAfterMotion();
+                        }
+                        else FinishMotionForeground(minimize: false);
+                    }
                 });
             }
         }
@@ -3078,6 +3088,11 @@ internal sealed partial class MonitorForm : Form
     private void StopMotionForeground()
     {
         motionRestoreTimer.Stop();
+        ReleaseMotionMouseHook();
+    }
+
+    private void ReleaseMotionMouseHook()
+    {
         if (motionMouseHook == IntPtr.Zero) return;
         NativeMethods.UnhookWindowsHookEx(motionMouseHook);
         motionMouseHook = IntPtr.Zero;
@@ -3085,7 +3100,7 @@ internal sealed partial class MonitorForm : Form
 
     private void RestoreAfterMotion()
     {
-        if (activeSettingsDialog is { IsDisposed: false, Visible: true } || Bounds.Contains(Cursor.Position))
+        if (activeSettingsDialog is { IsDisposed: false, Visible: true } || (!sentToBackground && Bounds.Contains(Cursor.Position)))
             return;
         FinishMotionForeground(settings.MinimizeWhenInactive);
     }
