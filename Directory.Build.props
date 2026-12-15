@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <HomeCamV2Version>2.1.1.0</HomeCamV2Version>
+    <HomeCamV2Version>2.2.0.0</HomeCamV2Version>
     <HomeCamBuild>1512</HomeCamBuild>
     <!-- Generated installer sources and package contents are never app sources. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);**/v2-release-downloads/**;**/publish-v2-release/**;**/reolink-component-cache/**;**/store-artifacts/**</DefaultItemExcludes>

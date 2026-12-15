@@ -47,6 +47,44 @@ internal static partial class Check
         if (args.Length == 4 && args[0] == "--restore-player") { TestRestorePlayer(args[1], args[2], args[3]); return; }
         if (args.Contains("--restore-layout")) { TestRestoreLayout(); return; }
         if (args.Contains("--motion-foreground")) { TestMotionForeground(); return; }
+        if (args.Contains("--live-quality"))
+        {
+            foreach (var legacy in new[] { true, false })
+            {
+                var old = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new { HighQualityScaling = legacy }))!;
+                if (old.LiveViewQuality != (legacy ? LiveQuality.High : LiveQuality.Economy)) throw new Exception("Legacy quality");
+            }
+            foreach (var mode in Enum.GetValues<LiveQuality>())
+            {
+                var data = JsonSerializer.Serialize(new Settings { LiveViewQuality = mode });
+                var qualityConfig = JsonSerializer.Deserialize<Settings>(data)!;
+                using var dialog = new SettingsForm(qualityConfig, SettingsLocation.DefaultFolder);
+                var menu = (ComboBox)dialog.Controls.Find("LiveViewQuality", true).Single();
+                if (menu.Items.Count != 3 || menu.SelectedIndex != (int)mode || data.Contains("HighQualityScaling")) throw new Exception("Quality menu");
+                using var popup = ((DarkComboBox)menu).CreateList();
+                popup.Opacity = 0;
+                popup.Show(new System.Drawing.Point(-30000, -30000));
+                Pump(100);
+                var rows = popup.Controls.Find("DropdownItems", true).Single();
+                if (popup.Width != menu.Width || rows.Width != popup.Width - 2)
+                    throw new Exception($"Dropdown widths: {menu.Width}, {popup.Width}, {rows.Width}");
+                if (args.Length == 2 && mode == LiveQuality.Economy)
+                {
+                    var row = menu.Parent!;
+                    using var preview = new System.Drawing.Bitmap(row.Width, row.Height + popup.Height);
+                    row.DrawToBitmap(preview, row.ClientRectangle);
+                    popup.DrawToBitmap(preview, new System.Drawing.Rectangle(menu.Left, menu.Bottom, popup.Width, popup.Height));
+                    preview.Save(args[1]);
+                }
+                using var monitor = new MonitorForm(qualityConfig);
+                var create = typeof(MonitorForm).GetMethod("CreateVideoPlayerStartInfo", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+                var start = (System.Diagnostics.ProcessStartInfo)create.Invoke(monitor, [false])!;
+                var filter = new[] { "bilinear", "mitchell", "ewa_lanczossharp" }[(int)mode];
+                if (!start.ArgumentList.Contains("--scale=" + filter)) throw new Exception("Wrong filter");
+                Console.WriteLine($"PASS {menu.Text} {filter}");
+            }
+            return;
+        }
         if (args.Contains("--next-beta-presentation")) { TestNextBetaPresentation(); return; }
         if (args.Contains("--window-icon-theme")) { TestWindowIconTheme(); return; }
         if (args.Contains("--helper-paths")) { TestReolinkHelperPaths(); return; }

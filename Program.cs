@@ -12,6 +12,10 @@ using Microsoft.Win32;
 
 namespace HomeCamMonitor;
 
+#if V2_BETA
+internal enum LiveQuality { Economy, Balanced, High }
+#endif
+
 internal static class Program
 {
     [STAThread]
@@ -102,6 +106,17 @@ internal sealed class Settings
     public bool MotionPictureInPictureEnabled { get; set; } = true;
 #if V2_BETA
     public bool AllowDisplayIdle { get; set; } = true;
+#if V2_BETA
+    public LiveQuality LiveViewQuality { get; set; } = LiveQuality.Balanced;
+
+    // Read the Beta 2 switch without writing it into new settings.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HighQualityScaling
+    {
+        get => null;
+        set { if (value.HasValue) LiveViewQuality = value.Value ? LiveQuality.High : LiveQuality.Economy; }
+    }
+#endif
 #endif
     public double MotionPreviewX { get; set; } = -1;
     public double MotionPreviewY { get; set; } = -1;
@@ -809,8 +824,7 @@ internal sealed partial class MonitorForm : Form
         {
             $"--wid={video.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio", "--no-osc",
             "--no-border", "--profile=low-latency", "--cache=no", "--demuxer-lavf-o=rtsp_transport=tcp",
-            "--hwdec=auto-safe", "--vo=gpu-next", "--gpu-api=d3d11", "--scale=ewa_lanczossharp",
-            "--cscale=ewa_lanczossharp", "--dscale=mitchell", "--interpolation=no", "--window-dragging=yes", "--keep-open=no",
+            "--hwdec=auto-safe", "--vo=gpu-next", "--gpu-api=d3d11", "--interpolation=no", "--window-dragging=yes", "--keep-open=no",
             $"--input-ipc-server=\\\\.\\pipe\\{pipeName}", camera.StreamUrl
         }) start.ArgumentList.Add(argument);
 #if V2_BETA
@@ -877,7 +891,7 @@ internal sealed partial class MonitorForm : Form
         try { current.Exited -= PlayerExited; if (!current.HasExited) { current.Kill(true); current.WaitForExit(2000); } current.Dispose(); } catch { }
     }
 
-    private ProcessStartInfo CreateVideoPlayerStartInfo()
+    private ProcessStartInfo CreateVideoPlayerStartInfo(bool preview = false)
     {
         var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "mpv.exe"))
         {
@@ -887,6 +901,22 @@ internal sealed partial class MonitorForm : Form
         start.ArgumentList.Add("--media-controls=no");
         start.ArgumentList.Add(settings.AllowDisplayIdle ? "--stop-screensaver=no" : "--stop-screensaver=yes");
 #endif
+#if V2_BETA
+        if (settings.LiveViewQuality != LiveQuality.High)
+        {
+            var filter = settings.LiveViewQuality == LiveQuality.Balanced ? "mitchell" : "bilinear";
+            start.ArgumentList.Add("--scale=" + filter);
+            start.ArgumentList.Add("--cscale=bilinear");
+            start.ArgumentList.Add("--dscale=" + filter);
+        }
+        else
+#endif
+        if (!preview)
+        {
+            start.ArgumentList.Add("--scale=ewa_lanczossharp");
+            start.ArgumentList.Add("--cscale=ewa_lanczossharp");
+            start.ArgumentList.Add("--dscale=mitchell");
+        }
         return start;
     }
 
@@ -952,8 +982,7 @@ internal sealed partial class MonitorForm : Form
         {
             $"--wid={target.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio", "--no-osc",
             "--no-border", "--profile=low-latency", "--cache=no", "--demuxer-lavf-o=rtsp_transport=tcp",
-            "--hwdec=auto-safe", "--vo=gpu-next", "--gpu-api=d3d11", "--scale=ewa_lanczossharp",
-            "--cscale=ewa_lanczossharp", "--dscale=mitchell", "--interpolation=no"
+            "--hwdec=auto-safe", "--vo=gpu-next", "--gpu-api=d3d11", "--interpolation=no"
         };
         if (grid) arguments.AddRange(["--keepaspect-window=no", "--panscan=1.0"]);
         else arguments.Add("--window-dragging=yes");
@@ -1557,7 +1586,11 @@ internal sealed partial class MonitorForm : Form
 #endif
         UpdatePreRollBuffers();
 #if V2_BETA
-        if (previousSettings.AllowDisplayIdle != settings.AllowDisplayIdle)
+        if (previousSettings.AllowDisplayIdle != settings.AllowDisplayIdle
+#if V2_BETA
+            || previousSettings.LiveViewQuality != settings.LiveViewQuality
+#endif
+            )
         {
             HideMotionPreview();
             streamsChanged = true;
@@ -1937,8 +1970,7 @@ internal sealed partial class MonitorForm : Form
             {
                 $"--wid={slot.ActiveSurface.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio", "--no-osc",
                 "--no-border", "--profile=low-latency", "--cache=no", "--demuxer-lavf-o=rtsp_transport=tcp",
-                "--hwdec=auto-safe", "--vo=gpu-next", "--gpu-api=d3d11", "--scale=ewa_lanczossharp",
-                "--cscale=ewa_lanczossharp", "--dscale=mitchell", "--interpolation=no",
+                "--hwdec=auto-safe", "--vo=gpu-next", "--gpu-api=d3d11", "--interpolation=no",
                 "--keepaspect-window=no", "--panscan=1.0", "--keep-open=no",
                 "--input-ipc-server=" + @"\\.\pipe\" + gridPipeName, camera.Camera.StreamUrl
             }) start.ArgumentList.Add(argument);
@@ -4335,6 +4367,9 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox top = new() { Text = UiText.T("Immer im Vordergrund"), AutoSize = true };
     private readonly CheckBox autostart = new() { Text = UiText.T("Mit Windows starten"), AutoSize = true };
 #if V2_BETA
+#if V2_BETA
+    private readonly ComboBox liveQuality = new DarkComboBox { Name = "LiveViewQuality", DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+#endif
     private readonly CheckBox allowDisplayIdle = new() { Name = "AllowDisplayIdle", Text = UiText.T("Bildschirmabschaltung und Sperre zulassen"), AutoSize = true };
 #endif
 #if BETA
@@ -4504,6 +4539,10 @@ internal sealed class SettingsForm : Form
         top.Checked = current.AlwaysOnTop; autostart.Checked = current.StartWithWindows;
 #if V2_BETA
         allowDisplayIdle.Checked = current.AllowDisplayIdle;
+#if V2_BETA
+        liveQuality.Items.AddRange([UiText.T("Sparsam"), UiText.T("Ausgewogen"), UiText.T("Hoch")]);
+        liveQuality.SelectedIndex = Enum.IsDefined(current.LiveViewQuality) ? (int)current.LiveViewQuality : 0;
+#endif
 #endif
 #if BETA
         startBehavior.Items.AddRange([UiText.T("Wie zuletzt"), UiText.T("Minimiert starten"), UiText.T("Mit Kamera starten"), UiText.T("Raster starten")]);
@@ -4705,6 +4744,14 @@ internal sealed class SettingsForm : Form
         generalFields.RowCount++;
         generalFields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         generalFields.Controls.Add(allowDisplayIdle, 0, 2);
+#if V2_BETA
+        generalFields.RowCount++;
+        generalFields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var qualityRow = Batch(new SettingsFlowPanel { Dock = DockStyle.Fill, AutoSize = true });
+        qualityRow.Controls.Add(new Label { Text = UiText.T("Live-Bildqualität:"), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3) });
+        qualityRow.Controls.Add(liveQuality);
+        generalFields.Controls.Add(qualityRow, 0, 3);
+#endif
 #endif
         generalGroup.Controls.Add(generalFields);
         table.Controls.Add(generalGroup, 0, 2);
@@ -5275,6 +5322,9 @@ internal sealed class SettingsForm : Form
 #if V2_BETA
                 ReolinkHelperPath = reolinkEditor.HelperPath,
                 AllowDisplayIdle = allowDisplayIdle.Checked,
+#if V2_BETA
+                LiveViewQuality = (LiveQuality)liveQuality.SelectedIndex,
+#endif
 #endif
                 Cameras = entries, SelectedCamera = Math.Max(0, entries.FindIndex(c => current.SelectedCamera >= 0 && current.SelectedCamera < current.Cameras.Count && c.Name.Equals(current.Cameras[current.SelectedCamera].Name, StringComparison.OrdinalIgnoreCase))),
                 AlwaysOnTop = top.Checked, StartWithWindows = autostart.Checked,

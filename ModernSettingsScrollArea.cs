@@ -65,6 +65,8 @@ internal sealed class ModernSettingsScrollArea : Panel
         bar.Width = Math.Max(14, 16 * DeviceDpi / 96);
     }
 
+    internal bool ShowScrollBar { set => bar.Visible = value; }
+
     internal void SetContent(Control value)
     {
         content = value;

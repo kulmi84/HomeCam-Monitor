@@ -72,7 +72,7 @@ internal sealed partial class MonitorForm
         motionPreviewVideo!.Show();
         var pipe = $"HomeCamMonitor-PiP-{Environment.ProcessId}-{Guid.NewGuid():N}";
         motionPreviewPipeName = pipe;
-        var start = CreateVideoPlayerStartInfo();
+        var start = CreateVideoPlayerStartInfo(preview: true);
         foreach (var argument in new[]
         {
             $"--wid={motionPreviewVideo.Handle.ToInt64()}", "--no-terminal", "--really-quiet", "--no-audio",

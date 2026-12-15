@@ -66,8 +66,12 @@ internal sealed class DarkComboBox : ComboBox
     internal ToolStripDropDown CreateList()
     {
         var rowHeight = Math.Max(ItemHeight, Font.Height + 8);
-        var height = Math.Min(Items.Count, 10) * rowHeight;
-        var area = new ModernSettingsScrollArea { Size = new Size(Math.Max(Width, DropDownWidth), height) };
+        var visibleRows = Math.Min(Items.Count, 10);
+        var area = new ModernSettingsScrollArea
+        {
+            ShowScrollBar = Items.Count > visibleRows,
+            Size = new Size(Math.Max(1, Math.Max(Width, DropDownWidth) - 2), visibleRows * rowHeight)
+        };
         var items = new PopupItems(this, area, rowHeight) { Name = "DropdownItems", Height = Items.Count * rowHeight, Font = Font, TabStop = true };
         area.SetContent(items);
         var list = new ToolStripDropDown { AutoSize = false, Padding = new Padding(1), Size = new Size(area.Width + 2, area.Height + 2),
@@ -124,7 +128,7 @@ internal sealed class DarkComboBox : ComboBox
             {
                 var row = new Rectangle(0, i * rowHeight, Width, rowHeight);
                 if (i == selected) { using var brush = new SolidBrush(Color.FromArgb(53, 53, 62)); e.Graphics.FillRectangle(brush, row); }
-                row.Inflate(-7, 0);
+                row.Inflate(-5, 0);
                 TextRenderer.DrawText(e.Graphics, owner.GetItemText(owner.Items[i]), Font, row, Color.FromArgb(242, 242, 246),
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
