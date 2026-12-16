@@ -562,6 +562,7 @@ internal sealed partial class MonitorForm : Form
             {
                 wasMinimized = true;
                 manualRestoreTimer.Stop();
+                if (!motionRestoreTimer.Enabled) ReleaseMotionMouseHook();
                 return;
             }
 #endif
@@ -2378,6 +2379,7 @@ internal sealed partial class MonitorForm : Form
         }
         StopMotionForeground();
         sentToBackground = false; TopMost = settings.AlwaysOnTop || ManualForegroundActive;
+        if (ManualForegroundActive) ArmManualRestoreTimer();
         lastCursorMovement = DateTime.UtcNow; PositionOverlays();
     }
 #endif
@@ -2415,6 +2417,17 @@ internal sealed partial class MonitorForm : Form
     private void UpdateToolbarVisibility()
     {
 #if BETA
+        // A native restore or Z-order change can clear WS_EX_TOPMOST while the
+        // managed flag stays true. Never undo an intentional dismissal.
+        if ((ManualForegroundActive || (motionRestoreTimer.Enabled && settings.BringToForegroundOnMotion)) &&
+            !sentToBackground && !closing && !nativeMoveOrResize &&
+            activeSettingsDialog is null && !settings.AlwaysOnTop &&
+            IsHandleCreated && WindowState != FormWindowState.Minimized &&
+            (NativeMethods.GetWindowStyle(Handle, -20) & 0x00000008) == 0)
+        {
+            TopMost = true;
+            PositionOverlays();
+        }
         if (toolbar is null || toolbar.IsDisposed || suppressToolbar || sentToBackground) return;
         if (WindowState == FormWindowState.Minimized) { toolbar.Hide(); return; }
 #else
@@ -2815,7 +2828,7 @@ internal sealed partial class MonitorForm : Form
             camera.MotionEnabled && string.Equals(camera.Name, cameraName, StringComparison.OrdinalIgnoreCase));
         if (motionCamera is not null) StartMotionCapture(motionCamera);
         if (activeSettingsDialog is not null) return;
-        if (settings.MotionPictureInPictureEnabled && fullscreen && !gridMode)
+        if (settings.MotionPictureInPictureEnabled && fullscreen && !gridMode && WindowState != FormWindowState.Minimized)
         {
             var previewIndex = settings.Cameras.FindIndex(camera => string.Equals(camera.Name, cameraName, StringComparison.OrdinalIgnoreCase));
             if (previewIndex >= 0) ShowMotionPreview(previewIndex);
@@ -3042,11 +3055,17 @@ internal sealed partial class MonitorForm : Form
         motionRestoreTimer.Stop();
         motionRestoreTimer.Interval = Math.Clamp(settings.MotionForegroundSeconds, 3, 300) * 1000;
         motionRestoreTimer.Start();
-        NativeMethods.ShowWindowAsync(Handle, NativeMethods.SwShowNoActivate);
+        if (WindowState == FormWindowState.Minimized)
+            NativeMethods.ShowWindow(Handle, NativeMethods.SwShowNoActivate);
         TopMost = true;
         NativeMethods.SetWindowPos(Handle, NativeMethods.HwndTopMost, 0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow);
         PositionOverlays();
+        WatchOutsideClicks();
+    }
+
+    private void WatchOutsideClicks()
+    {
         if (settings.DismissMotionForegroundOnOutsideClick && motionMouseHook == IntPtr.Zero)
         {
             motionMouseCallback ??= OnMotionMouse;
@@ -3058,17 +3077,26 @@ internal sealed partial class MonitorForm : Form
     {
         // A click can return the user to an editor that already has keyboard focus.
         if (code >= 0 && message.ToInt32() is 0x0201 or 0x0204 or 0x0207 or 0x020B &&
-            motionRestoreTimer.Enabled && IsHandleCreated)
+            (motionRestoreTimer.Enabled || ManualForegroundActive) && !sentToBackground && IsHandleCreated)
         {
             var clicked = NativeMethods.WindowFromPoint(Marshal.PtrToStructure<Point>(data));
             if (clicked != IntPtr.Zero && NativeMethods.GetAncestor(clicked, 3) != Handle)
             {
                 var hook = motionMouseHook;
+                bool motionClick = motionRestoreTimer.Enabled;
                 BeginInvoke(() =>
                 {
-                    if (motionRestoreTimer.Enabled && motionMouseHook == hook && activeSettingsDialog is null &&
+                    if (hook != IntPtr.Zero && motionMouseHook == hook && !sentToBackground && activeSettingsDialog is null &&
+                        motionClick == motionRestoreTimer.Enabled && (motionClick || ManualForegroundActive) &&
                         settings.DismissMotionForegroundOnOutsideClick && !settings.AlwaysOnTop)
                     {
+                        if (!motionClick)
+                        {
+                            ReleaseMotionMouseHook();
+                            if (!settings.MinimizeAfterManualRestore) manualRestoreTimer.Stop();
+                            SendToBackground();
+                            return;
+                        }
                         // Only release the mouse hook when minimization is still pending.
                         // Leave the original deadline intact, even after a late click.
                         if (settings.MinimizeWhenInactive)
@@ -3100,7 +3128,7 @@ internal sealed partial class MonitorForm : Form
 
     private void RestoreAfterMotion()
     {
-        if (activeSettingsDialog is { IsDisposed: false, Visible: true } || (!sentToBackground && Bounds.Contains(Cursor.Position)))
+        if (fullscreen || activeSettingsDialog is { IsDisposed: false, Visible: true } || (!sentToBackground && Bounds.Contains(Cursor.Position)))
             return;
         FinishMotionForeground(settings.MinimizeWhenInactive);
     }
@@ -4170,7 +4198,7 @@ internal static class NativeMethods
         return GetLastInputInfo(ref info) ? unchecked((uint)Environment.TickCount - info.Time) : 0;
     }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int valueSize);
 #endif
     [DllImport("gdi32.dll")] public static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
@@ -4659,7 +4687,7 @@ internal sealed class SettingsForm : Form
         void UpdateMotionOptions()
         {
             bringToForegroundOnMotion.Enabled = !top.Checked;
-            dismissMotionForegroundOnOutsideClick.Enabled = !top.Checked && bringToForegroundOnMotion.Checked;
+            dismissMotionForegroundOnOutsideClick.Enabled = !top.Checked && (bringToForegroundOnMotion.Checked || manualRestoreKeepForeground.Checked);
             var enabled = motionDetection.Checked && !top.Checked && bringToForegroundOnMotion.Checked;
             motionSeconds.Enabled = enabled || (motionDetection.Checked && motionPictureInPicture.Checked);
             minimizeWhenInactive.Enabled = enabled;
@@ -4680,6 +4708,7 @@ internal sealed class SettingsForm : Form
         }
         UpdateMotionOptions();
         top.CheckedChanged += (_, _) => UpdateMotionOptions();
+        manualRestoreKeepForeground.CheckedChanged += (_, _) => UpdateMotionOptions();
         motionDetection.CheckedChanged += (_, _) => UpdateMotionOptions();
         bringToForegroundOnMotion.CheckedChanged += (_, _) => UpdateMotionOptions();
         motionPictureInPicture.CheckedChanged += (_, _) => UpdateMotionOptions();

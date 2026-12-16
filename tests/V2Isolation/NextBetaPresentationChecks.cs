@@ -11,6 +11,9 @@ internal static partial class Check
     [DllImport("user32.dll", EntryPoint = "ShowWindow")]
     private static extern bool ShowVideoTestWindow(IntPtr window, int command);
 
+    [DllImport("user32.dll", EntryPoint = "GetWindow")]
+    private static extern IntPtr NextWindowBehind(IntPtr window, uint command);
+
     private static void TestMotionForeground()
     {
         const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -43,6 +46,72 @@ internal static partial class Check
                 throw new Exception("Click-to-dismiss must be disabled by default.");
 
             var timer = (System.Windows.Forms.Timer)typeof(MonitorForm).GetField("motionRestoreTimer", hidden)!.GetValue(monitor)!;
+            settings.MotionForegroundSeconds = 20;
+            settings.ManualRestoreKeepForeground = true;
+            settings.MinimizeAfterManualRestore = true;
+            settings.ManualRestoreSeconds = 10;
+            var manual = (System.Windows.Forms.Timer)typeof(MonitorForm).GetField("manualRestoreTimer", hidden)!.GetValue(monitor)!;
+            var controls = (System.Windows.Forms.Timer)typeof(MonitorForm).GetField("controlsTimer", hidden)!.GetValue(monitor)!;
+            controls.Start();
+            monitor.ToggleFullscreen();
+            settings.MotionPictureInPictureEnabled = false;
+            motion.Invoke(monitor, ["Motion", false]);
+            typeof(MonitorForm).GetField("sentToBackground", hidden)!.SetValue(monitor, true);
+            typeof(MonitorForm).GetMethod("RestoreAfterMotion", hidden)!.Invoke(monitor, null);
+            if (!timer.Enabled || monitor.WindowState == FormWindowState.Minimized)
+                throw new Exception("Motion timeout minimized fullscreen.");
+            monitor.ToggleFullscreen();
+            monitor.MinimizeWindow();
+            var editorBounds = editor.Bounds;
+            editor.Bounds = new Rectangle(area.Left, area.Top, 450, 300);
+            editor.Activate();
+            Pump(300);
+            motion.Invoke(monitor, ["Motion", false]);
+            Pump(600);
+            void AssertAboveEditor()
+            {
+                if (monitor.WindowState == FormWindowState.Minimized || !timer.Enabled || timer.Interval != 20000 ||
+                    manual.Enabled || NativeMethods.GetForegroundWindow() != editor.Handle ||
+                    (NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0)
+                    throw new Exception($"Motion restore failed: {monitor.WindowState}, manual={manual.Enabled}, style={NativeMethods.GetWindowStyle(monitor.Handle, -20):X}, focus={NativeMethods.GetForegroundWindow() == editor.Handle}");
+                var window = monitor.Handle;
+                for (int i = 0; i < 2048 && window != IntPtr.Zero; i++)
+                {
+                    window = NextWindowBehind(window, 2);
+                    if (window == editor.Handle) return;
+                }
+                throw new Exception("Editor is above monitor.");
+            }
+            AssertAboveEditor();
+            // Reproduce a native Z-order change without changing the managed TopMost flag.
+            NativeMethods.SetWindowPos(monitor.Handle, new IntPtr(-2), 0, 0, 0, 0,
+                NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
+            editor.BringToFront();
+            Pump(650);
+            AssertAboveEditor();
+            Pump(10000);
+            AssertAboveEditor();
+            Console.WriteLine("PASS: motion restored above editor, recovered native topmost, retained focus past manual timeout.");
+            editor.Bounds = editorBounds;
+            foreach (bool dismiss in new[] { false, true })
+            {
+                settings.DismissMotionForegroundOnOutsideClick = dismiss;
+                monitor.MinimizeWindow();
+                ShowVideoTestWindow(monitor.Handle, 9);
+                Pump(250);
+                editor.Activate();
+                if (!monitor.TopMost || !manual.Enabled || manual.Interval != 10000 || timer.Enabled)
+                    throw new Exception("Manual foreground missing before outside click.");
+                mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+                Pump(400);
+                if (monitor.TopMost == dismiss || ((NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) != 0) == dismiss ||
+                    !manual.Enabled || monitor.WindowState == FormWindowState.Minimized)
+                    throw new Exception($"Incorrect manual outside click behavior (dismiss={dismiss}).");
+                monitor.CheckManualRestoreTimeout(false);
+                if (monitor.WindowState != FormWindowState.Minimized)
+                    throw new Exception("Manual deadline lost after click.");
+            }
+            Console.WriteLine("PASS: manual outside click on/off and 10-second timer.");
             settings.MotionForegroundSeconds = 10;
             settings.DismissMotionForegroundOnOutsideClick = true;
             for (var repeat = 0; repeat < 2; repeat++)
@@ -192,6 +261,11 @@ internal static partial class Check
         try
         {
 
+            monitor.ToggleFullscreen();
+            Tick(false);
+            if (!timer.Enabled || monitor.WindowState == FormWindowState.Minimized)
+                throw new Exception("Manual timeout minimized fullscreen.");
+            monitor.ToggleFullscreen();
             Tick(true);
             if (!timer.Enabled || !monitor.TopMost || monitor.WindowState == FormWindowState.Minimized) throw new Exception("Pointer inside must postpone minimization.");
             monitor.RegisterUserInteraction();

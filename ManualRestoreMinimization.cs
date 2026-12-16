@@ -9,6 +9,8 @@ internal sealed partial class MonitorForm
     private void ArmManualRestoreTimer()
     {
         var wasForeground = ManualForegroundActive;
+        if (!motionRestoreTimer.Enabled && (!settings.ManualRestoreKeepForeground || !settings.DismissMotionForegroundOnOutsideClick || settings.AlwaysOnTop))
+            ReleaseMotionMouseHook();
         manualRestoreTimer.Stop();
         if ((!settings.MinimizeAfterManualRestore && !settings.ManualRestoreKeepForeground) || settings.AlwaysOnTop ||
             WindowState == FormWindowState.Minimized || motionRestoreTimer.Enabled)
@@ -18,7 +20,8 @@ internal sealed partial class MonitorForm
         }
         manualRestoreTimer.Interval = Math.Clamp(settings.ManualRestoreSeconds, 3, 300) * 1000;
         manualRestoreTimer.Start();
-        TopMost = settings.ManualRestoreKeepForeground;
+        TopMost = ManualForegroundActive && !sentToBackground;
+        if (TopMost) WatchOutsideClicks();
         PositionOverlays();
     }
 
@@ -26,6 +29,7 @@ internal sealed partial class MonitorForm
 
     internal void CheckManualRestoreTimeout(bool pointerInside)
     {
+        if (fullscreen) return;
         manualRestoreTimer.Stop();
         if (settings.AlwaysOnTop || closing || WindowState == FormWindowState.Minimized || motionRestoreTimer.Enabled)
         {
@@ -33,11 +37,12 @@ internal sealed partial class MonitorForm
             return;
         }
         if ((settings.MinimizeAfterManualRestore || settings.ManualRestoreKeepForeground) &&
-            (activeSettingsDialog is { IsDisposed: false, Visible: true } || pointerInside))
+            (activeSettingsDialog is { IsDisposed: false, Visible: true } || (!sentToBackground && pointerInside)))
         {
             ArmManualRestoreTimer();
             return;
         }
+        ReleaseMotionMouseHook();
         TopMost = false;
         PositionOverlays();
         if (settings.MinimizeAfterManualRestore) MinimizeWindow();
