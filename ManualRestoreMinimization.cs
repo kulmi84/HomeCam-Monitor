@@ -15,12 +15,12 @@ internal sealed partial class MonitorForm
         if ((!settings.MinimizeAfterManualRestore && !settings.ManualRestoreKeepForeground) || settings.AlwaysOnTop ||
             WindowState == FormWindowState.Minimized || motionRestoreTimer.Enabled)
         {
-            if (wasForeground) TopMost = settings.AlwaysOnTop || motionRestoreTimer.Enabled;
+            if (wasForeground) TopMost = PinWhileVisible || motionRestoreTimer.Enabled;
             return;
         }
         manualRestoreTimer.Interval = Math.Clamp(settings.ManualRestoreSeconds, 3, 300) * 1000;
         manualRestoreTimer.Start();
-        TopMost = ManualForegroundActive && !sentToBackground;
+        TopMost = PinWhileVisible || (ManualForegroundActive && !sentToBackground);
         if (TopMost) WatchOutsideClicks();
         PositionOverlays();
     }
@@ -33,7 +33,7 @@ internal sealed partial class MonitorForm
         manualRestoreTimer.Stop();
         if (settings.AlwaysOnTop || closing || WindowState == FormWindowState.Minimized || motionRestoreTimer.Enabled)
         {
-            if (WindowState != FormWindowState.Minimized) TopMost = settings.AlwaysOnTop || motionRestoreTimer.Enabled;
+            if (WindowState != FormWindowState.Minimized) TopMost = PinWhileVisible || motionRestoreTimer.Enabled;
             return;
         }
         if ((settings.MinimizeAfterManualRestore || settings.ManualRestoreKeepForeground) &&
@@ -43,9 +43,12 @@ internal sealed partial class MonitorForm
             return;
         }
         ReleaseMotionMouseHook();
-        TopMost = false;
+        TopMost = PinWhileVisible;
         PositionOverlays();
-        if (settings.MinimizeAfterManualRestore) MinimizeWindow();
+        if (settings.MinimizeAfterManualRestore)
+        {
+            MinimizeWindow();
+        }
     }
 }
 #endif

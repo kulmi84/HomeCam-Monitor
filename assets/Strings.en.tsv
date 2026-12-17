@@ -72,7 +72,6 @@ Bitte jeder Kamera einen eindeutigen Namen geben.	Give each camera a unique name
 Bitte Kamera-UID, Kamera-Benutzername und Passwort vollständig eintragen.	Enter the camera UID, camera username and password.
 Bitte laufende Aufnahmen zuerst beenden und danach die Einstellungen wiederherstellen.	Stop active recordings before restoring settings.
 Bitte laufende Aufnahmen zuerst beenden und danach zurücksetzen.	Stop active recordings before resetting settings.
-Darstellungsdiagnose	Display diagnostics
 Das Einzelbild ist leer.	The image is empty.
 Das Kamera-Passwort ist auf diesem Windows-Konto nicht lesbar. Bitte erneut eingeben.	The camera password cannot be read by this Windows account. Enter it again.
 Den Home-Assistant-Langzeit-Token eintragen.	Enter the Home Assistant long-lived access token.
@@ -135,7 +134,6 @@ Externe HA-Sensoren verwenden die bestehende Home-Assistant-Verbindung. Personen
 Externer Home-Assistant-Sensor	External Home Assistant sensor
 Falsche Analysebildgröße.	Incorrect analysis image size.
 Fensterposition und Größe	Window position and size
-Fensterprotokollierung aktivieren	Enable window logging
 FFmpeg konnte nicht gestartet werden.	FFmpeg could not be started.
 Flüssig (Substream)	Smooth (substream)
 Fund / Prüfstatus	Discovery / test status
@@ -399,7 +397,6 @@ Zeitüberschreitung – HA-Adresse oder Netzwerk prüfen.	Timed out – check th
 Zertifikat	Certificate
 Zertifikatsfehler – gültigen HA-Namen verwenden oder die lokale Zertifikatsausnahme aktivieren.	Certificate error – use a valid HA hostname or enable the local certificate exception.
 Zugangsdaten bitte ausschließlich in Benutzer- und Passwortfeld eintragen.	Enter credentials only in the username and password fields.
-Zur Fehlersuche bei Darstellungsproblemen. Änderungen gelten nach dem Speichern.	For troubleshooting display issues. Changes apply after saving.
 Zurücksetzen …	Reset …
 Zurücksetzen fehlgeschlagen	Reset failed
 Zurücksetzen gilt sofort nach Bestätigung. Aufnahmedateien und der gewählte Einstellungsordner bleiben erhalten.	Reset takes effect immediately after confirmation. Recording files and the selected settings folder are kept.

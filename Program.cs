@@ -73,7 +73,6 @@ internal sealed class Settings
     public int Height { get; set; } = 270;
 #if BETA
     // Retained serialized field for compatibility with existing settings.
-    public bool BetaWindowLoggingEnabled { get; set; }
     public string LastMonitorDeviceName { get; set; } = "";
     public int MonitorOffsetX { get; set; }
     public int MonitorOffsetY { get; set; }
@@ -341,9 +340,19 @@ internal abstract class NonActivatingForm : Form
         set
         {
             topMost = value;
-            if (IsHandleCreated)
-                NativeMethods.SetWindowPos(Handle, value ? NativeMethods.HwndTopMost : new IntPtr(-2), 0, 0, 0, 0,
-                    NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
+            if (!IsHandleCreated) return;
+            const uint flags = NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate;
+            NativeMethods.SetWindowPos(Handle, value ? NativeMethods.HwndTopMost : new IntPtr(-2), 0, 0, 0, 0, flags);
+            // After a restore only owned overlays may be topmost. Repeating HWND_TOPMOST
+            // alone then leaves the owner in the normal band. Reset only on verified failure.
+            if (value && this is MonitorForm && (NativeMethods.GetWindowStyle(Handle, -20) & 8) == 0 &&
+                WindowState != FormWindowState.Minimized)
+            {
+                topMost = false;
+                try { NativeMethods.SetWindowPos(Handle, new IntPtr(-2), 0, 0, 0, 0, flags); }
+                finally { topMost = true; }
+                NativeMethods.SetWindowPos(Handle, NativeMethods.HwndTopMost, 0, 0, 0, 0, flags);
+            }
         }
     }
     public new void BringToFront()
@@ -390,8 +399,6 @@ internal sealed partial class MonitorForm : Form
 #endif
         if (WindowState == FormWindowState.Minimized && settings.StartBehavior == "Minimized" && HasUsableCamera())
             startupTaskbarPreview ??= new TaskbarPreview(this, CaptureStartupPreviewAsync, size => offlinePlaceholder.CreatePreview(size));
-        windowDiagnostics?.Dispose();
-        windowDiagnostics = settings.BetaWindowLoggingEnabled ? new NativeWindowDiagnostics(Handle) : null;
     }
 
     protected override void OnHandleDestroyed(EventArgs eventArgs)
@@ -436,7 +443,6 @@ internal sealed partial class MonitorForm : Form
     };
     private readonly List<GridPlayerSlot> gridSlots = [];
     private readonly System.Windows.Forms.Timer cameraLayoutTimer = new() { Interval = 250 };
-    private NativeWindowDiagnostics? windowDiagnostics;
     private TaskbarPreview? startupTaskbarPreview;
     private readonly StreamDiagnostics streamDiagnostics = new();
     private SettingsForm? preparedSettingsDialog;
@@ -469,6 +475,7 @@ internal sealed partial class MonitorForm : Form
     private bool gridMode;
     private bool intentionalGridStop;
     private bool wasMinimized;
+    private bool PinWhileVisible => settings.AlwaysOnTop || !settings.DismissMotionForegroundOnOutsideClick;
     private bool sentToBackground;
     private DateTime sentToBackgroundAt = DateTime.MinValue;
     private ContextMenuStrip? cameraContextMenu;
@@ -529,7 +536,7 @@ internal sealed partial class MonitorForm : Form
         if (settings.Left >= 0 && settings.Top >= 0) { StartPosition = FormStartPosition.Manual; Location = new Point(settings.Left, settings.Top); }
 #endif
 #if BETA
-        TopMost = settings.AlwaysOnTop;
+        TopMost = PinWhileVisible;
 #else
         TopMost = true;
 #endif
@@ -581,6 +588,11 @@ internal sealed partial class MonitorForm : Form
             if (wasMinimized && WindowState == FormWindowState.Normal)
             {
                 wasMinimized = false;
+                if (PinWhileVisible)
+                {
+                    sentToBackground = false;
+                    TopMost = true;
+                }
                 ArmManualRestoreTimer();
                 BeginInvoke(new Action(RestoreWindowAfterMinimize));
             }
@@ -734,8 +746,6 @@ internal sealed partial class MonitorForm : Form
         foreach (var capture in motionProcesses.ToArray())
             try { if (!capture.HasExited) capture.Kill(true); } catch { }
         StopGridPlayers();
-        windowDiagnostics?.Mark("closing");
-        windowDiagnostics?.Dispose(); windowDiagnostics = null;
         videoDecorationTimer.Stop(); videoDecorationTimer.Dispose();
         manualRestoreTimer.Dispose(); StopMotionForeground(); motionIndicatorTimer.Stop(); motionPauseTimer.Stop(); cameraLayoutTimer.Stop(); StopMotionIntegration(); cameraContextMenu?.Dispose(); motionIndicator?.Close();
 #endif
@@ -1431,7 +1441,6 @@ internal sealed partial class MonitorForm : Form
     {
 #endif
 #if BETA
-        windowDiagnostics?.Mark("settings requested before dialog construction");
 #endif
 #if BETA
         RegisterUserInteraction();
@@ -1453,8 +1462,6 @@ internal sealed partial class MonitorForm : Form
             Players = gridMode ? gridSlots.Select(slot => new { CameraIndex = slot.CameraIndex, Running = IsPlayerRunning(slot.Player) }).ToArray()
                 : new[] { new { CameraIndex = settings.SelectedCamera, Running = IsPlayerRunning(player) } }
         });
-        windowDiagnostics?.Mark("settings constructed");
-        dialog.Shown += (_, _) => windowDiagnostics?.Mark("settings shown");
 #endif
 #if BETA
         // Resolve CenterParent ourselves before the dialog has a visible
@@ -1493,7 +1500,8 @@ internal sealed partial class MonitorForm : Form
             settingsPreparationTimer.Start();
 #endif
             suppressToolbar = false;
-            TopMost = (changedSettings?.AlwaysOnTop ?? settings.AlwaysOnTop) || (manualRestoreTimer.Enabled && (changedSettings?.ManualRestoreKeepForeground ?? settings.ManualRestoreKeepForeground));
+            if (changedSettings is { DismissMotionForegroundOnOutsideClick: false }) sentToBackground = false;
+            TopMost = !(changedSettings ?? settings).DismissMotionForegroundOnOutsideClick || (changedSettings?.AlwaysOnTop ?? settings.AlwaysOnTop) || (manualRestoreTimer.Enabled && (changedSettings?.ManualRestoreKeepForeground ?? settings.ManualRestoreKeepForeground));
             PositionOverlays();
             lastCursorMovement = DateTime.UtcNow;
         }
@@ -1517,13 +1525,6 @@ internal sealed partial class MonitorForm : Form
             if (!settings.Cameras.Any(c => c.CanRecord && c.Name.Equals(pair.Value, StringComparison.OrdinalIgnoreCase)))
                 try { if (!pair.Key.HasExited) pair.Key.Kill(true); } catch (InvalidOperationException) { }
         if (!dialog.RestoredFromFile) settings.LastGridMode = gridMode;
-        if (settings.BetaWindowLoggingEnabled && windowDiagnostics is null)
-            windowDiagnostics = new NativeWindowDiagnostics(Handle);
-        else if (!settings.BetaWindowLoggingEnabled && windowDiagnostics is not null)
-        {
-            windowDiagnostics.Mark("logging disabled in settings");
-            windowDiagnostics.Dispose(); windowDiagnostics = null;
-        }
         var streamsChanged = previousSettings.SelectedCamera != settings.SelectedCamera ||
             previousSettings.Cameras.Count != settings.Cameras.Count ||
             previousSettings.Cameras.Where((camera, index) =>
@@ -2251,7 +2252,7 @@ internal sealed partial class MonitorForm : Form
         if (!motionRestoreTimer.Enabled) return;
         StopMotionForeground();
         cameraBeforeMotion = null;
-        TopMost = settings.AlwaysOnTop;
+        TopMost = PinWhileVisible;
         PositionOverlays();
     }
 
@@ -2261,7 +2262,7 @@ internal sealed partial class MonitorForm : Form
         StopMotionForeground();
         cameraBeforeMotion = null;
         sentToBackground = false;
-        TopMost = enabled;
+        TopMost = PinWhileVisible;
         SettingsStore.Save(settings);
         PositionOverlays();
     }
@@ -2357,7 +2358,7 @@ internal sealed partial class MonitorForm : Form
         if (closing || WindowState != FormWindowState.Normal) return;
         sentToBackground = false;
         nativeMoveOrResize = false;
-        TopMost = settings.AlwaysOnTop || motionRestoreTimer.Enabled || ManualForegroundActive;
+        TopMost = PinWhileVisible || motionRestoreTimer.Enabled || ManualForegroundActive;
         lastCursorPosition = Cursor.Position;
         lastCursorMovement = DateTime.UtcNow;
         if (toolbar is not null && !toolbar.IsDisposed && Bounds.Contains(Cursor.Position)) toolbar.Show(this);
@@ -2370,7 +2371,7 @@ internal sealed partial class MonitorForm : Form
         // Das Herabstufen eines TopMost-Fensters kann selbst kurz Activated
         // ausloesen. Nur eine spaetere echte Benutzeraktivierung darf es
         // wiederherstellen.
-        if (DateTime.UtcNow - sentToBackgroundAt < TimeSpan.FromSeconds(1))
+        if (!PinWhileVisible && DateTime.UtcNow - sentToBackgroundAt < TimeSpan.FromSeconds(1))
         {
             TopMost = false;
             NativeMethods.SetWindowPos(Handle, NativeMethods.HwndBottom, 0, 0, 0, 0,
@@ -2378,7 +2379,7 @@ internal sealed partial class MonitorForm : Form
             return;
         }
         StopMotionForeground();
-        sentToBackground = false; TopMost = settings.AlwaysOnTop || ManualForegroundActive;
+        sentToBackground = false; TopMost = PinWhileVisible || ManualForegroundActive;
         if (ManualForegroundActive) ArmManualRestoreTimer();
         lastCursorMovement = DateTime.UtcNow; PositionOverlays();
     }
@@ -2414,16 +2415,32 @@ internal sealed partial class MonitorForm : Form
 #endif
         toolbar.CameraName = HasUsableCamera() ? settings.Cameras[settings.SelectedCamera].Name : UiText.T("Keine aktive Kamera");
     }
+#if BETA
+    private bool restoringTopmost;
+    private long nextOverlapCheck;
+    private bool NeedsForegroundRepair()
+    {
+        if ((NativeMethods.GetWindowStyle(Handle, -20) & 8) == 0) return true;
+        // WS_EX_TOPMOST describes a band, not the order within that band.
+        long now = Environment.TickCount64;
+        if (now < nextOverlapCheck) return false;
+        nextOverlapCheck = now + 300;
+        if (!NativeMethods.IsCoveredByApplication(Handle, Bounds)) return false;
+        // Limit retries if another application keeps raising itself.
+        nextOverlapCheck = now + 1000;
+        return true;
+    }
+#endif
     private void UpdateToolbarVisibility()
     {
 #if BETA
         // A native restore or Z-order change can clear WS_EX_TOPMOST while the
         // managed flag stays true. Never undo an intentional dismissal.
-        if ((ManualForegroundActive || (motionRestoreTimer.Enabled && settings.BringToForegroundOnMotion)) &&
+        if ((PinWhileVisible || ManualForegroundActive || (motionRestoreTimer.Enabled && settings.BringToForegroundOnMotion)) &&
             !sentToBackground && !closing && !nativeMoveOrResize &&
-            activeSettingsDialog is null && !settings.AlwaysOnTop &&
+            activeSettingsDialog is null &&
             IsHandleCreated && WindowState != FormWindowState.Minimized &&
-            (NativeMethods.GetWindowStyle(Handle, -20) & 0x00000008) == 0)
+            NeedsForegroundRepair())
         {
             TopMost = true;
             PositionOverlays();
@@ -3128,7 +3145,7 @@ internal sealed partial class MonitorForm : Form
 
     private void RestoreAfterMotion()
     {
-        if (fullscreen || activeSettingsDialog is { IsDisposed: false, Visible: true } || (!sentToBackground && Bounds.Contains(Cursor.Position)))
+        if (!motionRestoreTimer.Enabled || fullscreen || activeSettingsDialog is { IsDisposed: false, Visible: true } || (!sentToBackground && Bounds.Contains(Cursor.Position)))
             return;
         FinishMotionForeground(settings.MinimizeWhenInactive);
     }
@@ -3136,8 +3153,16 @@ internal sealed partial class MonitorForm : Form
     private void FinishMotionForeground(bool minimize)
     {
         StopMotionForeground();
-        if (minimize) MinimizeAfterMotion();
-        else SendToBackground();
+        if (minimize)
+        {
+            MinimizeAfterMotion();
+        }
+        else if (!PinWhileVisible) SendToBackground();
+        else
+        {
+            TopMost = true;
+            PositionOverlays();
+        }
         RestoreCameraAfterMotion();
     }
 
@@ -3266,6 +3291,22 @@ internal sealed partial class MonitorForm : Form
         }
 
         base.WndProc(ref message);
+#if BETA
+        // WM_WINDOWPOSCHANGED arrives before the next timer tick. Restore only
+        // a lost topmost flag, never override explicit minimize or dismissal.
+        if (message.Msg == 0x0047 && !restoringTopmost && TopMost && !closing &&
+            !sentToBackground && activeSettingsDialog is null && PinWhileVisible &&
+            IsHandleCreated && Visible && WindowState != FormWindowState.Minimized &&
+            (NativeMethods.GetWindowStyle(Handle, -20) & 8) == 0)
+        {
+            restoringTopmost = true;
+            try
+            {
+                TopMost = true;
+            }
+            finally { restoringTopmost = false; }
+        }
+#endif
         if (message.Msg == NativeMethods.WmExitSizeMove)
         {
             nativeMoveOrResize = false;
@@ -3302,99 +3343,6 @@ internal sealed partial class MonitorForm : Form
 }
 
 #if BETA
-internal sealed class NativeWindowDiagnostics : IDisposable
-{
-    private readonly IntPtr monitor;
-    private readonly System.Threading.Timer timer;
-    private readonly object sync = new();
-    private readonly string logPath;
-    private string previous = "";
-    private bool disposed;
-    private readonly DateTime started = DateTime.UtcNow;
-    private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
-    [StructLayout(LayoutKind.Sequential)] private struct WindowRectangle { public int Left, Top, Right, Bottom; }
-    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
-    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, WindowCallback callback, IntPtr parameter);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
-    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out WindowRectangle rectangle);
-    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
-    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
-
-    public NativeWindowDiagnostics(IntPtr monitor)
-    {
-        this.monitor = monitor;
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), ApplicationChannel.StorageName);
-        logPath = Path.Combine(folder, "window-diagnostics.log");
-        try
-        {
-            Directory.CreateDirectory(folder);
-            if (File.Exists(logPath)) File.Move(logPath, logPath + ".previous", true);
-            File.WriteAllText(logPath, $"Beta 46 window diagnostics; pid={Environment.ProcessId}; UTC={started:O}\nNo window titles, stream URLs, credentials or screen contents are recorded.\n");
-        }
-        catch { }
-        // Independent of the UI thread, so dialog construction cannot hide the transient window.
-        timer = new System.Threading.Timer(_ => Sample(), null, 0, 100);
-    }
-
-    public void Mark(string message)
-    {
-        lock (sync) if (!disposed) Write("EVENT " + message);
-    }
-
-    private void Write(string message)
-    {
-        try
-        {
-            if (new FileInfo(logPath).Length > 4 * 1024 * 1024)
-                File.Move(logPath, logPath + ".previous", true);
-            File.AppendAllText(logPath, $"{DateTime.UtcNow:O} +{(DateTime.UtcNow - started).TotalMilliseconds:F0}ms {message}\n");
-        }
-        catch { }
-    }
-
-    private void Sample()
-    {
-        if (!System.Threading.Monitor.TryEnter(sync)) return;
-        try
-        {
-            if (disposed) return;
-            GetWindowRect(monitor, out var area);
-            var lines = new List<string>();
-            void Add(IntPtr window)
-            {
-                GetWindowThreadProcessId(window, out var pid);
-                GetWindowRect(window, out var rect);
-                var name = new StringBuilder(256);
-                GetClassName(window, name, name.Capacity);
-                lines.Add($"hwnd={window.ToInt64():X} parent={GetParent(window).ToInt64():X} pid={pid} class={name} visible={IsWindowVisible(window)} style={NativeMethods.GetWindowStyle(window, -16):X8} exstyle={NativeMethods.GetWindowStyle(window, -20):X8} rect={rect.Left},{rect.Top},{rect.Right},{rect.Bottom}");
-            }
-            EnumWindows((window, _) =>
-            {
-                GetWindowThreadProcessId(window, out var pid);
-                var name = new StringBuilder(256);
-                GetClassName(window, name, name.Capacity);
-                GetWindowRect(window, out var rect);
-                var intersects = rect.Right > area.Left && rect.Left < area.Right && rect.Bottom > area.Top && rect.Top < area.Bottom;
-                if (pid == Environment.ProcessId || (intersects && (name.ToString().Equals("Ghost", StringComparison.OrdinalIgnoreCase) || name.ToString().StartsWith("mpv", StringComparison.OrdinalIgnoreCase))))
-                {
-                    Add(window);
-                    EnumChildWindows(window, (child, unused) => { Add(child); return true; }, IntPtr.Zero);
-                }
-                return true;
-            }, IntPtr.Zero);
-            var state = string.Join("\n", lines);
-            if (state != previous) { previous = state; Write("WINDOWS\n" + state); }
-        }
-        catch { }
-        finally { System.Threading.Monitor.Exit(sync); }
-    }
-
-    public void Dispose()
-    {
-        lock (sync) { disposed = true; timer.Dispose(); }
-    }
-}
 
 internal sealed class PlaybackProgress
 {
@@ -4182,6 +4130,34 @@ internal static class NativeMethods
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 #if BETA
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll", EntryPoint = "GetWindowRect")] private static extern bool ReadWindowRect(IntPtr hwnd, out AppRect rect);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AppRect { internal int Left, Top, Right, Bottom; }
+
+    internal static bool IsCoveredByApplication(IntPtr monitor, Rectangle bounds)
+    {
+        const uint previous = 3; // GW_HWNDPREV
+        const int visible = 0x10000000, minimized = 0x20000000, caption = 0x00C00000;
+        const int toolWindow = 0x80, noActivate = 0x08000000;
+        var other = monitor;
+        for (int count = 0; count < 64; count++)
+        {
+            other = GetWindow(other, previous);
+            if (other == IntPtr.Zero || other == monitor) break;
+            int style = GetWindowStyle(other, -16);
+            if ((style & (visible | minimized)) != visible ||
+                (GetWindowStyle(other, -20) & (toolWindow | noActivate)) != 0 ||
+                ((style & caption) != caption && other != GetForegroundWindow()) ||
+                GetAncestor(other, 3) == monitor || !ReadWindowRect(other, out var r) ||
+                !bounds.IntersectsWith(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom))) continue;
+            // Windows on other virtual desktops may still have WS_VISIBLE.
+            if (DwmGetWindowAttribute(other, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0) continue;
+            return true;
+        }
+        return false;
+    }
     public delegate IntPtr MouseHook(int code, IntPtr message, IntPtr data);
     [DllImport("user32.dll")] public static extern IntPtr SetWindowsHookEx(int type, MouseHook callback, IntPtr module, uint threadId);
     [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
@@ -4687,7 +4663,7 @@ internal sealed class SettingsForm : Form
         void UpdateMotionOptions()
         {
             bringToForegroundOnMotion.Enabled = !top.Checked;
-            dismissMotionForegroundOnOutsideClick.Enabled = !top.Checked && (bringToForegroundOnMotion.Checked || manualRestoreKeepForeground.Checked);
+            dismissMotionForegroundOnOutsideClick.Enabled = !top.Checked;
             var enabled = motionDetection.Checked && !top.Checked && bringToForegroundOnMotion.Checked;
             motionSeconds.Enabled = enabled || (motionDetection.Checked && motionPictureInPicture.Checked);
             minimizeWhenInactive.Enabled = enabled;
@@ -4721,7 +4697,7 @@ internal sealed class SettingsForm : Form
         var scrollArea = Batch(new SettingsScrollPanel { Name = "SettingsScrollArea", Dock = DockStyle.Fill, AutoScroll = true });
 #endif
         var table = Batch(new SettingsLayoutPanel { Name = "SettingsContent", Dock = DockStyle.Top, AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(14), ColumnCount = 1, RowCount = 8 });
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(14), ColumnCount = 1, RowCount = 7 });
 #if V2_BETA
         scrollArea.SetContent(table);
 #else
@@ -5113,14 +5089,6 @@ internal sealed class SettingsForm : Form
         var settingsPathHint = new Label { Text = UiText.T("Beim Speichern wird die settings.json in den gewählten Ordner mitgenommen."), AutoSize = true, MaximumSize = new Size(700, 0) };
         storageFields.Controls.Add(settingsPathHint, 0, 6); storageFields.SetColumnSpan(settingsPathHint, 3);
         storageGroup.Controls.Add(storageFields); table.Controls.Add(storageGroup, 0, 5);
-        // Existing diagnostics remain available; the release uses a neutral heading.
-        var betaLogging = new CheckBox { Name = "BetaWindowLogging", Text = UiText.T("Fensterprotokollierung aktivieren"), AutoSize = true, Checked = current.BetaWindowLoggingEnabled };
-        var betaFields = Batch(new SettingsFlowPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false });
-        betaFields.Controls.Add(betaLogging);
-        betaFields.Controls.Add(new Label { Text = UiText.T("Zur Fehlersuche bei Darstellungsproblemen. Änderungen gelten nach dem Speichern."), AutoSize = true });
-        var betaGroup = Batch(new GroupBox { Name = "BetaDiagnostics", Text = ApplicationBranding.ProductName.Contains("Beta", StringComparison.OrdinalIgnoreCase) ? "BETA" : UiText.T("Darstellungsdiagnose"), Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10, 18, 10, 10) });
-        betaGroup.Controls.Add(betaFields);
-        table.Controls.Add(betaGroup, 0, 7);
         var backupGroup = Batch(new GroupBox { Name = "SettingsBackup", Text = UiText.T("Einstellungen sichern und wiederherstellen"), Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(10) });
         var backupFields = Batch(new SettingsFlowPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false });
         var backupButtons = Batch(new SettingsFlowPanel { AutoSize = true, WrapContents = false });
@@ -5374,7 +5342,6 @@ internal sealed class SettingsForm : Form
                 AlwaysOnTop = top.Checked, StartWithWindows = autostart.Checked,
                 Left = current.Left, Top = current.Top, Width = current.Width, Height = current.Height,
 #if BETA
-                BetaWindowLoggingEnabled = betaLogging.Checked,
                 LastMonitorDeviceName = current.LastMonitorDeviceName,
                 MonitorOffsetX = current.MonitorOffsetX, MonitorOffsetY = current.MonitorOffsetY,
                 LastGridMode = current.LastGridMode,

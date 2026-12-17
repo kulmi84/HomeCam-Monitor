@@ -74,14 +74,9 @@ internal static partial class Check
                     manual.Enabled || NativeMethods.GetForegroundWindow() != editor.Handle ||
                     (NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0)
                     throw new Exception($"Motion restore failed: {monitor.WindowState}, manual={manual.Enabled}, style={NativeMethods.GetWindowStyle(monitor.Handle, -20):X}, focus={NativeMethods.GetForegroundWindow() == editor.Handle}");
-                var window = monitor.Handle;
-                for (int i = 0; i < 2048 && window != IntPtr.Zero; i++)
-                {
-                    window = NextWindowBehind(window, 2);
-                    if (window == editor.Handle) return;
-                }
-                throw new Exception("Editor is above monitor.");
+                AssertAbove(monitor, editor);
             }
+
             AssertAboveEditor();
             // Reproduce a native Z-order change without changing the managed TopMost flag.
             NativeMethods.SetWindowPos(monitor.Handle, new IntPtr(-2), 0, 0, 0, 0,
@@ -190,6 +185,8 @@ internal static partial class Check
             throw new Exception("Minimizing resized the embedded video host; restore must preserve its render target.");
         Console.WriteLine("PASS: video host dimensions retained while minimized and restored.");
         TestManualRestoreMinimization();
+        TestMotionWithOverlays();
+        TestPersistentForeground();
     }
 
     private static void TestNextBetaPresentation()
@@ -234,6 +231,198 @@ internal static partial class Check
         Console.WriteLine("PASS: stable Store taskbar group unchanged.");
 #endif
     }
+    private static void AssertAbove(Form monitor, Form editor)
+    {
+        var window = monitor.Handle;
+        for (int i = 0; i < 2048 && window != IntPtr.Zero; i++)
+        {
+            window = NextWindowBehind(window, 2);
+            if (window == editor.Handle) return;
+        }
+        throw new Exception("Editor is above monitor.");
+    }
+
+    private static void TestMotionWithOverlays()
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var settings = new Settings
+        {
+            AlwaysOnTop = false, MotionDetectionEnabled = true, MinimizeWhenInactive = true,
+            ManualRestoreKeepForeground = true, MinimizeAfterManualRestore = true,
+            DismissMotionForegroundOnOutsideClick = false, BringToForegroundOnMotion = true,
+            ManualRestoreSeconds = 10, MotionForegroundSeconds = 10,
+            Cameras = [new CameraEntry { Name = "Motion", StreamUrl = "rtsp://127.0.0.1/test", Active = true, MotionEnabled = true }]
+        };
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        using var monitor = new MonitorForm(settings) { Bounds = new Rectangle(area.Left, area.Top, 480, 270) };
+        using var editor = new Form { StartPosition = FormStartPosition.Manual, Bounds = monitor.Bounds };
+        ShowVideoTestWindow(monitor.Handle, 4);
+        var type = typeof(MonitorForm);
+        type.GetField("dragSurface", hidden)!.SetValue(monitor, new DragSurfaceForm(monitor) { Owner = monitor, Bounds = monitor.Bounds });
+        type.GetField("toolbar", hidden)!.SetValue(monitor, new ToolbarForm(monitor) { Owner = monitor });
+        type.GetMethod("CreateResizeGrips", hidden)!.Invoke(monitor, null);
+        type.GetField("motionIndicator", hidden)!.SetValue(monitor, new MotionIndicatorForm { Owner = monitor });
+        type.GetMethod("PositionOverlays", hidden)!.Invoke(monitor, null);
+        var controls = (System.Windows.Forms.Timer)type.GetField("controlsTimer", hidden)!.GetValue(monitor)!;
+        controls.Start();
+        editor.Show();
+        for (int i = 0; i < 12; i++)
+        {
+            if (i % 2 == 0) monitor.MinimizeWindow();
+            else type.GetMethod("MinimizeAfterMotion", hidden)!.Invoke(monitor, null);
+            Pump(180);
+            editor.Activate();
+            type.GetMethod("HandleMotion", hidden)!.Invoke(monitor, ["Motion", false]);
+            Pump(300);
+            editor.BringToFront();
+            Pump(i == 11 ? 8300 : 140);
+
+            if ((NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0)
+                throw new Exception($"Overlays demoted monitor on restore {i}, managed={monitor.TopMost}, owned={monitor.OwnedForms.Length}.");
+            AssertAbove(monitor, editor);
+        }
+        Console.WriteLine("PASS: motion with toolbar, drag surface, indicator and resize grips.");
+    }
+
+    private static void TestPersistentForeground()
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var area = Screen.PrimaryScreen!.WorkingArea;
+        var settings = new Settings
+        {
+            AlwaysOnTop = false, MotionDetectionEnabled = true, MinimizeWhenInactive = true,
+            Cameras = [new CameraEntry { Name = "Motion", StreamUrl = "rtsp://127.0.0.1/test", Active = true, MotionEnabled = true }]
+        };
+        using var monitor = new MonitorForm(settings) { Bounds = new Rectangle(area.Left, area.Top, 320, 180) };
+        using var editor = new Form { StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(area.Right - 260, area.Top, 260, 180) };
+        ShowVideoTestWindow(monitor.Handle, 4);
+        editor.Show();
+
+        var motion = typeof(MonitorForm).GetMethod("HandleMotion", hidden)!;
+        var mouse = typeof(MonitorForm).GetMethod("OnMotionMouse", hidden)!;
+        var timer = (System.Windows.Forms.Timer)typeof(MonitorForm).GetField("motionRestoreTimer", hidden)!.GetValue(monitor)!;
+        var manual = (System.Windows.Forms.Timer)typeof(MonitorForm).GetField("manualRestoreTimer", hidden)!.GetValue(monitor)!;
+        var controls = (System.Windows.Forms.Timer)typeof(MonitorForm).GetField("controlsTimer", hidden)!.GetValue(monitor)!;
+        var point = Marshal.AllocHGlobal(Marshal.SizeOf<Point>());
+        try
+        {
+            var editorBounds = editor.Bounds;
+            Marshal.StructureToPtr(editor.PointToScreen(new Point(20, 20)), point, false);
+            controls.Start();
+            monitor.MinimizeWindow();
+            settings.DismissMotionForegroundOnOutsideClick = false;
+            settings.ManualRestoreKeepForeground = false;
+            settings.MinimizeAfterManualRestore = false;
+            settings.BringToForegroundOnMotion = false;
+            ShowVideoTestWindow(monitor.Handle, 9);
+            Pump(350);
+            editor.Bounds = new Rectangle(area.Left, area.Top, 450, 300);
+            Marshal.StructureToPtr(editor.PointToScreen(new Point(420, 20)), point, false);
+            editor.Activate();
+            editor.BringToFront();
+            mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+            Pump(400);
+            if (!monitor.TopMost || (NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0 ||
+                timer.Enabled || manual.Enabled || monitor.WindowState == FormWindowState.Minimized)
+                throw new Exception($"Unpinned: top={monitor.TopMost} native={NativeMethods.GetWindowStyle(monitor.Handle,-20):X} manual={manual.Enabled} motion={timer.Enabled} editor={NativeMethods.GetForegroundWindow()==editor.Handle} state={monitor.WindowState}");
+            AssertAbove(monitor, editor);
+            // No single frame may be demoted between two toolbar ticks.
+            foreach (var target in new[] { new IntPtr(-2), NativeMethods.HwndBottom })
+            {
+                NativeMethods.SetWindowPos(monitor.Handle, target, 0, 0, 0, 0,
+                    NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
+                if ((NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0)
+                    throw new Exception("Window lost topmost before the next timer tick.");
+                AssertAbove(monitor, editor);
+            }
+            Console.WriteLine("PASS: no transient demotion between timer ticks.");
+            // Another topmost editor can cover the monitor without clearing WS_EX_TOPMOST.
+            editor.TopMost = true;
+            editor.BringToFront();
+            AssertAbove(editor, monitor);
+            if ((NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0)
+                throw new Exception("Test setup lost the native topmost flag.");
+            var focus = NativeMethods.GetForegroundWindow();
+            Pump(550);
+            AssertAbove(monitor, editor);
+            if (NativeMethods.GetForegroundWindow() == monitor.Handle && focus != monitor.Handle)
+                throw new Exception("Reordering activated the monitor.");
+            editor.TopMost = false;
+            Console.WriteLine("PASS: recovered from overlapping topmost editor.");
+            settings.BringToForegroundOnMotion = true;
+            settings.MinimizeWhenInactive = true;
+            settings.MotionForegroundSeconds = 20;
+            settings.ManualRestoreKeepForeground = true;
+            settings.MinimizeAfterManualRestore = true;
+            settings.ManualRestoreSeconds = 10;
+            monitor.MinimizeWindow();
+            motion.Invoke(monitor, ["Motion", false]);
+            Pump(10500);
+            editor.TopMost = true;
+            editor.BringToFront();
+            mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+            Pump(1250);
+            AssertAbove(monitor, editor);
+            if (manual.Enabled || !timer.Enabled || timer.Interval != 20000 ||
+                monitor.WindowState == FormWindowState.Minimized)
+                throw new Exception("Foreground lost after manual deadline during motion.");
+            editor.TopMost = false;
+            Console.WriteLine("PASS: overlapping editor after 10s of 20s motion.");
+            settings.ManualRestoreKeepForeground = false;
+            settings.MinimizeAfterManualRestore = false;
+            editor.Bounds = editorBounds;
+            Marshal.StructureToPtr(editor.PointToScreen(new Point(20, 20)), point, false);
+            settings.BringToForegroundOnMotion = true;
+            settings.MinimizeWhenInactive = false;
+            motion.Invoke(monitor, ["Motion", false]);
+            typeof(MonitorForm).GetMethod("FinishMotionForeground", hidden)!.Invoke(monitor, [false]);
+            if (!monitor.TopMost || timer.Enabled) throw new Exception("Motion expiry unpinned the monitor.");
+            motion.Invoke(monitor, ["Motion", false]);
+            monitor.RegisterUserInteraction();
+            if (!monitor.TopMost || timer.Enabled) throw new Exception("Interaction unpinned the monitor.");
+            Console.WriteLine("PASS: pinned without timers, after outside click, expiry and interaction.");
+            // Activation can arrive before the queued restore callback.
+            typeof(MonitorForm).GetMethod("MinimizeAfterMotion", hidden)!.Invoke(monitor, null);
+            ShowVideoTestWindow(monitor.Handle, 9);
+            typeof(MonitorForm).GetMethod("RestoreFromBackground", hidden)!.Invoke(monitor, null);
+            if ((NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0)
+                throw new Exception("Fast restore within one second sent pinned monitor behind editor.");
+            Pump(200);
+            AssertAbove(monitor, editor);
+            Console.WriteLine("PASS: immediate restore after motion minimization.");
+            var delays = new[] { 0, 5, 35, 90, 145, 155, 310, 505, 995, 1010 };
+            for (int i = 0; i < 50; i++)
+            {
+                typeof(MonitorForm).GetMethod("MinimizeAfterMotion", hidden)!.Invoke(monitor, null);
+                int delay = delays[i % delays.Length];
+                if (delay > 0) Pump(delay);
+                motion.Invoke(monitor, ["Motion", false]);
+                editor.BringToFront();
+                mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+                NativeMethods.SetWindowPos(monitor.Handle, new IntPtr(-2), 0, 0, 0, 0,
+                    NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
+                if ((NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0)
+                    throw new Exception($"Transient loss on cycle {i}, delay {delay} ms.");
+                Pump(30);
+                if (!timer.Enabled || manual.Enabled || monitor.WindowState == FormWindowState.Minimized)
+                    throw new Exception($"Unexpected minimization on cycle {i}, delay {delay} ms.");
+                AssertAbove(monitor, editor);
+            }
+            Console.WriteLine("PASS: 50 motion restores and simulated outside clicks at 0–1010 ms.");
+            settings.MinimizeWhenInactive = true;
+
+            settings.DismissMotionForegroundOnOutsideClick = true;
+            motion.Invoke(monitor, ["Motion", false]);
+            mouse.Invoke(monitor, [0, (IntPtr)0x0201, point]);
+            Pump(400);
+            if (monitor.TopMost || (NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) != 0)
+                throw new Exception("Checked outside-click option failed to dismiss.");
+            Console.WriteLine("PASS: checked outside-click sends window back.");
+        }
+        finally { Marshal.FreeHGlobal(point); }
+    }
+
     private static void TestManualRestoreMinimization()
     {
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -278,21 +467,21 @@ internal static partial class Check
 
             Tick();
             if (monitor.WindowState != FormWindowState.Minimized || timer.Enabled || monitor.TopMost) throw new Exception("Expired manual timeout must minimize.");
-            // Foreground without minimization must release the native topmost flag on expiry.
+            // The outside-click option is off. Expiring a timer must not unpin the window.
             settings.MinimizeAfterManualRestore = false;
             ShowVideoTestWindow(monitor.Handle, 9);
             Application.DoEvents();
             if (!monitor.TopMost) throw new Exception("Foreground-only option did not keep window on top.");
             Tick();
-            if (monitor.TopMost || (NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) != 0 || monitor.WindowState == FormWindowState.Minimized)
-                throw new Exception("Foreground-only expiry must release topmost without minimizing.");
+            if (!monitor.TopMost || (NativeMethods.GetWindowStyle(monitor.Handle, -20) & 8) == 0 || monitor.WindowState == FormWindowState.Minimized)
+                throw new Exception("Foreground-only expiry unpinned the window.");
             // Minimization also remains usable with foreground explicitly disabled.
             settings.ManualRestoreKeepForeground = false;
             settings.MinimizeAfterManualRestore = true;
             ShowVideoTestWindow(monitor.Handle, 6);
             ShowVideoTestWindow(monitor.Handle, 9);
             Application.DoEvents();
-            if (monitor.TopMost || !timer.Enabled) throw new Exception("Disabled foreground must retain only the minimization timer.");
+            if (!monitor.TopMost || !timer.Enabled) throw new Exception("Outside-click protection must coexist with the minimization timer.");
             Tick();
             if (monitor.WindowState != FormWindowState.Minimized) throw new Exception("Minimization without foreground failed.");
             var copy = System.Text.Json.JsonSerializer.Deserialize<Settings>(System.Text.Json.JsonSerializer.Serialize(settings))!;

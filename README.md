@@ -18,13 +18,13 @@ Kamerastreams und Aufnahmen erscheinen nicht mehr in der Windows-Mediensteuerung
 
 In den Einstellungen lässt sich festlegen, ob der Bildschirm bei laufender Wiedergabe automatisch ausgehen darf und ob das Fenster bei Bewegung in den Vordergrund kommt. Auf Wunsch beendet ein Klick außerhalb des Fensters die Vordergrundanzeige.
 
-## GitHub-Download – Version 2.2.2.0
+## GitHub-Download – Version 2.2.4.0
 
-Der Klick-Schalter gilt bei Bewegung und nach manuellem Öffnen. Im Vollbild bleibt HomeCam auch bei Inaktivität sichtbar.
+HomeCam bleibt nach einer Bewegung zuverlässiger über anderen Fenstern. Die Fensterprotokollierung wurde entfernt. Im Vollbild bleibt HomeCam auch bei Inaktivität sichtbar.
 
 Unter **Allgemeine Einstellungen → Live-Bildqualität** wählst du Sparsam, Ausgewogen (Standard) oder Hoch. Die Stufe ändert nur die Darstellung des Livebilds. Aufnahmen behalten ihre ursprüngliche Qualität.
 
-[Release und Downloads 2.2.2.0](https://github.com/kulmi84/HomeCam-Monitor/releases/tag/v2.2.2.0) · [Änderungen und Upgrade](docs/release-v2.2.2.0.md) · [Microsoft Store](https://apps.microsoft.com/detail/9P6668481MGG)
+[Release und Downloads 2.2.4.0](https://github.com/kulmi84/HomeCam-Monitor/releases/tag/v2.2.4.0) · [Änderungen und Upgrade](docs/release-v2.2.4.0.md) · [Microsoft Store](https://apps.microsoft.com/detail/9P6668481MGG)
 
 Die Store-Freigabe erfolgt durch Microsoft. Gespeicherte Kameras, Zugangsdaten und Speicherpfade bleiben beim Update erhalten. Die transparenten Taskleistensymbole für helle und dunkle Windows-Designs bleiben enthalten.
 
